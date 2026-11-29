@@ -1,0 +1,85 @@
+c UWrMaxSat version 2.0.6 -- a MaxSAT and pseudo-Boolean solver
+c Copyright (c) Marek Piotrów et al. (see option -h)
+c Using cadical-3.0.1-c607304 SAT solver by Armin Biere et al. (2016 - )
+c Parsing MaxSAT file...
+c ============================[ Encoding Statistics ]============================
+c |  Number of variables:           132                                         |
+c |  Number of clauses:             892                                         |
+c ===============================================================================
+c _______________________________________________________________________________
+c 
+c [CDCL] --- [ run-time profiling ] ------------------------------------------
+c [CDCL] 
+c [CDCL] process time taken by individual solving procedures
+c [CDCL] (percentage relative to process time for solving)
+c [CDCL] 
+c [CDCL]       110.95   87.42% search
+c [CDCL]        53.25   41.96% unstable
+c [CDCL]        52.57   41.42% stable
+c [CDCL]        15.97   12.58% simplify
+c [CDCL]        10.19    8.03% subsume
+c [CDCL]         5.13    4.04% walk
+c [CDCL]         4.16    3.28% vivify
+c [CDCL]         0.54    0.43% probe
+c [CDCL]         0.40    0.31% sweep
+c [CDCL]         0.15    0.12% factor
+c [CDCL]         0.14    0.11% ternary
+c [CDCL]         0.08    0.07% elim
+c [CDCL]         0.03    0.02% congruence
+c [CDCL]         0.01    0.01% backbone
+c [CDCL]         0.00    0.00% lucky
+c [CDCL]         0.00    0.00% parse
+c [CDCL]   =================================
+c [CDCL]       126.91  100.00% solve
+c [CDCL] 
+c [CDCL] last line shows process time for solving
+c [CDCL] (percentage relative to total process time)
+c [CDCL] 
+c [CDCL] --- [ statistics ] --------------------------------------------------
+c [CDCL] 
+c [CDCL] chronological:            641947        15.65 %  of conflicts
+c [CDCL] conflicts:               4101702     32318.87    per second
+c [CDCL] backbone:                 139025     69861.81 %  of vars
+c [CDCL] decisions:               4778988     37655.46    per second
+c [CDCL] eliminated:                   79        39.70 %  of all variables
+c [CDCL] factored:                     55        55.56 %  of variables
+c [CDCL] fixed:                       101        50.75 %  of all variables
+c [CDCL] learned:                 4021034        98.03 %  per conflict
+c [CDCL] learned_lits:          127128450       100.00 %  learned literals
+c [CDCL] minimized:                     0         0.00 %  learned literals
+c [CDCL] shrunken:               60786127        47.81 %  learned literals
+c [CDCL] minishrunken:            7354439         5.79 %  learned literals
+c [CDCL] otfs:                      21998         0.54 %  of conflict
+c [CDCL] propagations:           66725654         0.53 M  per second
+c [CDCL] reduced:                 1590031        38.77 %  per conflict
+c [CDCL] rephased:                     90     45574.47    interval
+c [CDCL] restarts:                 107182        38.27    interval
+c [CDCL] stabilizing:                  37        47.64 %  of conflicts
+c [CDCL] substituted:                   1         0.50 %  of all variables
+c [CDCL] subsumed:                2142113        53.19 %  of all clauses
+c [CDCL] strengthened:             181563         4.51 %  of all clauses
+c [CDCL] ticks:                5509500676        84.48    propagation
+c [CDCL] vivified:                  25372         0.63 %  of all clauses
+c [CDCL] walked:                       29    141438.00    interval
+c [CDCL] weakened:                    515         6.78    average size
+c [CDCL] congruence:                   17    241276.59    interval
+c [CDCL] 
+c [CDCL] seconds are measured in process time for solving
+c [CDCL] 
+c [CDCL] --- [ glue usage ] --------------------------------------------------
+c [CDCL] 
+c [CDCL] focused glue 5 used 1422282 clauses 18.08% accumulated 54.34% tier1
+c [CDCL] focused glue 6 used 1118089 clauses 14.21% accumulated 68.56%
+c [CDCL] focused glue 7 used 858133 clauses 10.90% accumulated 79.47% tier2
+c [CDCL] 
+c [CDCL] stable glue 7 used 498430 clauses 6.643% accumulated 53.28% tier1
+c [CDCL] stable glue 8 used 508314 clauses 6.775% accumulated 60.05%
+c [CDCL] stable glue 9-11 used 1366561 clauses 18.21% accumulated 78.27%
+c [CDCL] stable glue 12 used 329722 clauses 4.394% accumulated 82.66%
+c [CDCL] stable glue 13 used 268927 clauses 3.584% accumulated 86.25% tier2
+c [CDCL] 
+c =======================[ UWrMaxSat resources usage ]===========================
+c Memory used            : 46.00 MB
+c CPU time               : 126.734 s
+c _______________________________________________________________________________
+s UNSATISFIABLE

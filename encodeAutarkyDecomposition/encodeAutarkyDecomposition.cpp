@@ -109,7 +109,7 @@ void write_cnf (const std::vector<std::vector<int>> &hard_clauses, const std::ve
     }
     //soft cclauses
     for (auto c: soft_clauses) {
-        out << "h";
+        out << "1";
         for (auto l: c)
             out << " " << l;
         out << " 0\n";

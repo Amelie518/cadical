@@ -4,15 +4,14 @@ if [ "$#" -ne 1 ]; then
     exit 1
 fi
 input=$1
-NUMBERVARS=$(./autarkieSize $input)
-echo $NUMBERVARS
+NUMBERVARS=$(./autarkieSizeAndAlgoPartitions $input)
+#echo $NUMBERVARS
 output=./wcnf/$(basename $input .cnf.xz)
 mkdir -p wcnf
 tmpfile=$(mktemp)
-echo "Temporary file: $tmpfile"
 false_found=false
 for ((k = 1; k < $NUMBERVARS; k++)); do
-    echo "Testing k=$k"
+    #echo "Testing k=$k"
     ./encodeAutarkyDecomposition $input $output $k || exit 1
     ~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat $output.wcnf > $tmpfile
     result=$(./readWcnf $output.wcnf $tmpfile)
@@ -22,8 +21,8 @@ for ((k = 1; k < $NUMBERVARS; k++)); do
 		false_found=true
         break
     elif [ $result = true ]; then
+        #echo "true for k=$k"
         continue
-		#echo "true for k=$k"
     else
         echo "Unknown solver result for k=$k"
         break

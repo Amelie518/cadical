@@ -31,4 +31,4 @@ done
 if [ $false_found = false ]; then
 	echo "Maximum number of buckets: $((k)) = Autarky size"
 fi
-rm -f $tmpfile
+rm -f $tmpfile $output.wcnf

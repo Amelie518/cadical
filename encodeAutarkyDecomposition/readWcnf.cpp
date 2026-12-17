@@ -12,60 +12,47 @@
 
 int main (int argc, char *argv[]) {
     if (argc < 3) {
-        std::cerr << "Verwendung: " << argv[0] << ".wcnf maxsatoutput \n";
+        std::cerr << "Verwendung: " << argv[0] << "k maxsatoutput \n";
         return 1;
     }
     
-    std::ifstream wcnf (argv[1]);
-    if (!wcnf) {
-        std::cerr << "wcnf konnte nicht geöffnet werden\n";
-		return 1;
-    }
+    int k = std::stoi(argv[1]);
+
     std::ifstream maxsat (argv[2]);
     if (!maxsat) {
         std::cerr << "maxsat konnte nicht geöffnet werden\n";
 		return 1;
     }
 
-    std::vector<int> soft_literals;
     std::string line;
-    while (std::getline(wcnf, line)) {
-        if (line.empty() || line[0] != '1')
-			continue;
-        std::istringstream stream(line);
-        int lit;
-        stream.ignore(2); //skip weight("1") and " "
-        while (stream >> lit && lit != 0) {
-            soft_literals.push_back(lit);
-        }
-    }
-    //for (int lit : soft_literals) {
-    //    std::cout << lit << " ";
-    //}
-    //std::cout << "\n";
-    std::string line_maxsat;
+    int best_value = -1;
+    bool optimum_found = false;
     std::unordered_set<int> assignment;
-    while (std::getline(maxsat, line_maxsat)) {
-		if (line_maxsat.empty() || line_maxsat[0] != 'v')
-			continue;
-		std::string rest = line_maxsat.substr(1);
-		int lit;
-		std::istringstream input(rest);
-		while (input >> lit && lit != 0) {
-			assignment.insert(lit);
-		}
-	}
-    bool all_positive = true;
-    for (int lit: soft_literals) {
-        if (assignment.find(lit) == assignment.end()) {
-            all_positive = false;
-            break;
+    while (std::getline(maxsat, line)) {
+		std::istringstream input(line);
+        std::string first;
+        input >> first;
+        if (first == "o") {
+            input >> best_value;
         }
+        if (first == "s" && line.find("OPTIMUM FOUND") != std::string::npos) {
+            optimum_found = true;
+        }
+        //aperture
+        if (line.find("LSU finished with optimal value:") != std::string::npos) {
+            optimum_found = true;
+        }
+	}
+    
+    if (best_value == -1) {
+        std::cout << "no value found\n";
+        return 1;
     }
-    if (all_positive) {
-        std::cout << "true\n";
-    } else {
-        std::cout << "false\n";
+    if (optimum_found) {
+        std::cout << "o " << k - best_value << "\n";
+    }
+    else {
+        std::cout << "b " << k - best_value << "\n";
     }
     return 0;
 }

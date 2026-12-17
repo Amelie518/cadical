@@ -10,7 +10,7 @@ output=./wcnf/$(basename $input .cnf.xz)
 mkdir -p wcnf
 tmpfile=$(mktemp)
 solverUWR=~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat
-solver=~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat
+solver=~/Bachelorprojekt/solvers/Aperture/code/build/aperture_static
 trap 'rm -f "$tmpfile" "$output.wcnf"' EXIT
 # Fuehrt einen Solver-Aufruf aus und gibt das Ergebnis
 # von readWcnf zurueck: "o zahl" oder "b zahl".
@@ -49,7 +49,7 @@ best_b=-1
 # Phase 1: Start bei Autarky Size
 # --------------------------------------------------
 echo "Autarky size: $NUMBERVARS"
-result=$(run_solver "$NUMBERVARS" 1000) || exit 1
+result=$(run_solver "$NUMBERVARS" 500) || exit 1
 read -r type value <<< "$result"
 if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
     echo "Unknown solver result: $result"
@@ -89,7 +89,7 @@ while [ "$low" -le "$high" ]; do
         break
     fi
     # Einzelnes Solver-Timeout auf maximal 500s begrenzen
-    limit=500
+    limit=1000
     if [ "$remaining" -lt "$limit" ]; then
         limit=$remaining
     fi

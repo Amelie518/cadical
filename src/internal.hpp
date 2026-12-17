@@ -107,7 +107,7 @@ extern "C" {
 
 // c headers
 extern "C" {
-#include "kitten.h"
+#include "citten.h"
 }
 /*------------------------------------------------------------------------*/
 
@@ -118,7 +118,6 @@ using namespace std;
 struct Coveror;
 struct External;
 struct Walker_DDFW;
-struct WalkerFO;
 struct Walker;
 class Tracer;
 class FileTracer;
@@ -193,20 +192,28 @@ struct Internal {
   bool did_external_prop;     // true if ext. propagation happened
   bool external_prop_is_lazy; // true if the external propagator is lazy
   bool forced_backt_allowed;  // external propagator can force backtracking
-  bool private_steps;   // no notification of ext. prop during these steps
-  char rephased;        // last type of resetting phases
-  Reluctant reluctant;  // restart counter in stable mode
-  size_t vsize;         // actually allocated variable data size
-  int max_var;          // internal maximum variable index
-  int64_t clause_id;    // last used id for clauses
-  int64_t original_id;  // ids for original clauses to produce LRAT
-  int64_t reserved_ids; // number of reserved ids for original clauses
-  int64_t conflict_id;  // store conflict id for finalize (frat)
+  bool private_steps; // no notification of ext. prop during these steps
+  vector<int> notification_trail; // vector used for notifying assignments
+  vector<int> notify_model_trail; // vector used for check model
+  vector<int> tmp_elits;          // vector used for adding external clauses
+  vector<int> tmp_eclause;        // vector used for adding external clauses
+  vector<int> tmp_clause;         // vector used for adding external clauses
+  vector<int> tmp_original;       // vector used for adding external clauses
+  vector<int64_t> tmp_lrat_chain; // vector used for adding external clauses
+  int out_of_order_level;         // lowest out-of-order level to fix
+  int out_of_order_trail;     // highest out-of-order literal on the trail
+  char rephased;              // last type of resetting phases
+  Reluctant reluctant;        // restart counter in stable mode
+  size_t vsize;               // actually allocated variable data size
+  int max_var;                // internal maximum variable index
+  int64_t clause_id;          // last used id for clauses
+  int64_t original_id;        // ids for original clauses to produce LRAT
+  int64_t reserved_ids;       // number of reserved ids for original clauses
+  int64_t conflict_id;        // store conflict id for finalize (frat)
   int64_t saved_decisions;    // to compute decision rate average
   bool concluded;             // keeps track of conclude
   vector<int64_t> conclusion; // store ids of conclusion clauses
-  vector<int64_t>
-      unit_clauses_idx;       // keep track of unit_clauses (LRAT/FRAT)
+  vector<int64_t> unit_clause_idx; // keep track of unit_clauses (LRAT/FRAT)
   vector<int64_t> lrat_chain; // create LRAT in solver: option lratdirect
   vector<int64_t> mini_chain; // used to create LRAT in minimize
   vector<int64_t> minimize_chain; // used to create LRAT in minimize
@@ -236,7 +243,6 @@ struct Internal {
   vector<int64_t> btab;         // enqueue time stamps for queue
   vector<int64_t> gtab;         // time stamp table to recompute glue
   vector<Occs> otab;            // table of occurrences for all literals
-  vector<Occs> rtab;            // table of redundant occurrences
   vector<int> ptab;             // table for caching probing attempts
   vector<uint64_t> ntab;        // number of one-sided occurrences table
   vector<Bins> big;             // binary implication graph
@@ -257,6 +263,7 @@ struct Internal {
                              // (otherwise, we backtrack, so no
                              // renotification is needed).
   size_t notified;           // next trail position to notify external prop
+  int notified_level;        // current level of external prop
   Clause *probe_reason;      // set during probing
   size_t propagated;         // next trail position to propagate
   size_t propagated2;        // next binary trail position to propagate
@@ -282,7 +289,7 @@ struct Internal {
   vector<int>
       imports; // impported literals (ordered by order of appearance)
 
-  kitten *citten;
+  struct citten *citten;
 
   size_t num_assigned; // check for satisfied
 
@@ -359,7 +366,7 @@ struct Internal {
   void finish_added_clause_with_id (int64_t id, bool restore = false);
 
   // Reserve ids for original clauses to produce lrat
-  void reserve_ids (int number);
+  void reserve_ids (int64_t number);
 
   // Enlarge tables.
   //
@@ -371,15 +378,15 @@ struct Internal {
   bool active (int lit) { return flags (lit).active (); }
 
   int active () const {
-    int res = stats.active;
+    int res = stats.vars_active;
 #ifndef NDEBUG
     int tmp = max_var;
-    tmp -= stats.unused;
-    tmp -= stats.declared;
-    tmp -= stats.now.fixed;
-    tmp -= stats.now.eliminated;
-    tmp -= stats.now.substituted;
-    tmp -= stats.now.pure;
+    tmp -= stats.vars_unused;
+    tmp -= stats.vars_declared;
+    tmp -= stats.vars_now_fixed;
+    tmp -= stats.vars_now_eliminated;
+    tmp -= stats.vars_now_substituted;
+    tmp -= stats.vars_now_pure;
     assert (tmp >= 0);
     assert (tmp == res);
 #endif
@@ -390,9 +397,9 @@ struct Internal {
 
   // Currently remaining active redundant and irredundant clauses.
 
-  int64_t redundant () const { return stats.current.redundant; }
+  int64_t redundant () const { return stats.clauses_now_red; }
 
-  int64_t irredundant () const { return stats.current.irredundant; }
+  int64_t irredundant () const { return stats.clauses_now_irr; }
 
   double clause_variable_ratio () const {
     return relative (irredundant (), active ());
@@ -421,7 +428,7 @@ struct Internal {
     return (lit < 0) + 2u * (unsigned) vidx (lit);
   }
 
-  int u2i (unsigned u) {
+  int u2i (unsigned u) const {
     assert (u > 1);
     assert (u <= INT32_MAX);
     int res = (int) u / 2;
@@ -431,7 +438,7 @@ struct Internal {
     return res;
   }
 
-  int citten2lit (unsigned ulit) {
+  int citten2lit (unsigned ulit) const {
     assert (ulit <= INT32_MAX);
     int res = (int) (ulit / 2) + 1;
     assert (res <= max_var);
@@ -440,7 +447,7 @@ struct Internal {
     return res;
   }
 
-  unsigned lit2citten (int lit) {
+  unsigned lit2citten (int lit) const {
     int idx = vidx (lit) - 1;
     return (lit < 0) + 2u * (unsigned) idx;
   }
@@ -449,7 +456,7 @@ struct Internal {
     assert (lrat || frat);
     assert (val (lit) > 0);
     const unsigned uidx = vlit (lit);
-    int64_t id = unit_clauses_idx[uidx];
+    int64_t id = unit_clause_idx[uidx];
     assert (id);
     return id;
   }
@@ -457,8 +464,8 @@ struct Internal {
   inline int64_t &unit_clauses (int uidx) {
     assert (lrat || frat);
     assert (uidx > 0);
-    assert ((size_t) uidx < unit_clauses_idx.size ());
-    return unit_clauses_idx[uidx];
+    assert ((size_t) uidx < unit_clause_idx.size ());
+    return unit_clause_idx[uidx];
   }
 
   // Helper functions to access variable and literal data.
@@ -707,8 +714,9 @@ struct Internal {
   // Managing clauses in 'clause.cpp'.  Without explicit 'Clause' argument
   // these functions work on the global temporary 'clause'.
   //
-  Clause *new_clause (bool red, int glue = 0);
+  Clause *new_clause (bool red, int glue = 0, int64_t new_id = 0);
   void promote_clause (Clause *, int new_glue);
+  void undelete_clause (Clause *);
   void promote_clause_glue_only (Clause *, int new_glue);
   void make_irredundant (Clause *);
   size_t shrink_clause (Clause *, int new_size);
@@ -787,6 +795,7 @@ struct Internal {
   void update_target_and_best ();
   void backtrack (int target_level = 0);
   void backtrack_without_updating_phases (int target_level = 0);
+  void fix_trail_levels ();
 
   // Minimized learned clauses in 'minimize.cpp'.
   //
@@ -803,7 +812,6 @@ struct Internal {
   void bump_variables ();
   int recompute_glue (Clause *);
   void bump_clause (Clause *);
-  void bump_clause2 (Clause *);
   void clear_unit_analyzed_literals ();
   void clear_analyzed_literals ();
   void clear_analyzed_levels ();
@@ -816,7 +824,7 @@ struct Internal {
                         int &antecedent_size);
   void analyze_reason (int lit, Clause *, int &open, int &resolvent_size,
                        int &antecedent_size);
-  Clause *new_driving_clause (const int glue, int &jump);
+  Clause *new_driving_clause (const int glue, int &jump, int &);
   int find_conflict_level (int &forced);
   int determine_actual_backtrack_level (int jump);
   void otfs_strengthen_clause (Clause *, int, int,
@@ -825,7 +833,7 @@ struct Internal {
   int otfs_find_backtrack_level (int &forced);
   Clause *on_the_fly_strengthen (Clause *conflict, int lit);
   void update_decision_rate_average ();
-  void lazy_external_propagator_out_of_order_clause (int &);
+  bool lazy_external_up_out_of_order_clause (int &);
   void analyze ();
   void iterate (); // report learned unit clause
 
@@ -837,11 +845,11 @@ struct Internal {
                             bool no_backtrack = false);
   Clause *learn_external_reason_clause (int lit, int falsified_elit = 0,
                                         bool no_backtrack = false);
-  Clause *wrapped_learn_external_reason_clause (int lit);
   void explain_external_propagations ();
   void explain_reason (int lit, Clause *, int &open);
   void move_literals_to_watch ();
-  void handle_external_clause (Clause *);
+  size_t best_literal_to_watch (int, bool);
+  void handle_external_clause (Clause *, int64_t new_id = 0);
   void notify_assignments ();
   void notify_decision ();
   void notify_backtrack (size_t new_level);
@@ -860,8 +868,7 @@ struct Internal {
 
   // adds the assigned literals to assigned
   void renotify_full_trail_between_trail_pos (int start_level,
-                                              int end_level,
-                                              int propagator_level,
+                                              int end_level, int up_level,
                                               std::vector<int> &assigned,
                                               bool start_new_level);
   void connect_propagator ();
@@ -913,8 +920,8 @@ struct Internal {
   void lucky_search_assign (int lit, Clause *reason);
   bool lucky_propagate_discrepency (int);
   void lucky_assume_decision (int);
-  int trivially_false_satisfiable ();
-  int trivially_true_satisfiable ();
+  int trivially_false_satisfiable (int64_t &);
+  int trivially_true_satisfiable (int64_t &);
   template <class Iterator>
   int lucky_fixed_test (Iterator begin, Iterator end, signed char pol,
                         std::string str);
@@ -930,10 +937,7 @@ struct Internal {
 
   bool search_limits_hit ();
 
-  void terminate () {
-    LOG ("forcing asynchronous termination");
-    termination_forced = true;
-  }
+  void terminate () { termination_forced = true; }
 
   // Reducing means determining useless clauses with 'reduce' in
   // 'reduce.cpp' as well as root level satisfied clause and then removing
@@ -1111,7 +1115,7 @@ struct Internal {
     if (f.subsume)
       return;
     LOG ("marking %d as subsuming literal candidate", abs (lit));
-    stats.mark.subsume++;
+    stats.mark_subsume++;
     f.subsume = true;
   }
   void mark_ternary (int lit) {
@@ -1119,7 +1123,7 @@ struct Internal {
     if (f.ternary)
       return;
     LOG ("marking %d as ternary resolution literal candidate", abs (lit));
-    stats.mark.ternary++;
+    stats.mark_ternary++;
     f.ternary = true;
   }
   void mark_factor (int lit) {
@@ -1128,7 +1132,7 @@ struct Internal {
     if (f.factor & bit)
       return;
     LOG ("marking %d as factor literal candidate", lit);
-    stats.mark.factor++;
+    stats.mark_factor++;
     f.factor |= bit;
   }
   void mark_added (int lit, int size, bool redundant);
@@ -1148,7 +1152,7 @@ struct Internal {
     if (f.elim)
       return;
     LOG ("marking %d as elimination literal candidate", lit);
-    stats.mark.elim++;
+    stats.mark_elim++;
     f.elim = true;
   }
 
@@ -1158,7 +1162,7 @@ struct Internal {
     if (f.block & bit)
       return;
     LOG ("marking %d as blocking literal candidate", lit);
-    stats.mark.block++;
+    stats.mark_block++;
     f.block |= bit;
   }
   void mark_removed (int lit) {
@@ -1255,7 +1259,7 @@ struct Internal {
   void find_gate_clauses (Eliminator &, int pivot);
   void unmark_gate_clauses (Eliminator &);
 
-  // mine definitions for kitten in 'definition.cpp'
+  // mine definitions for citten in 'definition.cpp'
   //
   void find_definition (Eliminator &, int);
   void init_citten ();
@@ -1266,9 +1270,11 @@ struct Internal {
   //
   bool ineliminating ();
   double compute_elim_score (unsigned lit);
-  void mark_redundant_clauses_with_eliminated_variables_as_garbage ();
+  void
+  mark_redundant_clauses_with_eliminated_variables_as_garbage (int64_t &);
   void unmark_binary_literals (Eliminator &);
-  bool resolve_clauses (Eliminator &, Clause *, int pivot, Clause *, bool);
+  bool resolve_clauses (Eliminator &, Clause *, int pivot, Clause *,
+                        bool propagate, bool keep_chain);
   void mark_eliminated_clauses_as_garbage (Eliminator &, int pivot, bool &);
   bool elim_resolvents_are_bounded (Eliminator &, int pivot);
   void elim_update_removed_lit (Eliminator &, int lit);
@@ -1293,8 +1299,9 @@ struct Internal {
 
   // sweeping in 'sweep.cpp'
   int sweep_solve ();
-  void sweep_set_kitten_ticks_limit (Sweeper &sweeper);
-  bool kitten_ticks_limit_hit (Sweeper &sweeper, const char *when);
+  void sweep_check_counts (int except = 0);
+  void sweep_set_citten_ticks_limit (Sweeper &sweeper);
+  bool citten_ticks_limit_hit (Sweeper &sweeper, const char *when);
   void init_sweeper (Sweeper &sweeper);
   void release_sweeper (Sweeper &sweeper);
   void clear_sweeper (Sweeper &sweeper);
@@ -1312,7 +1319,7 @@ struct Internal {
   void sweep_refine_backbone (Sweeper &sweeper);
   void sweep_refine (Sweeper &sweeper);
   void flip_backbone_literals (struct Sweeper &sweeper);
-  bool sweep_backbone_candidate (Sweeper &sweeper, int lit);
+  bool sweep_bb_candidate (Sweeper &sweeper, int lit);
   int64_t add_sweep_binary (sweep_proof_clause, int lit, int other);
   bool scheduled_variable (Sweeper &sweeper, int idx);
   void schedule_inner (Sweeper &sweeper, int idx);
@@ -1342,7 +1349,6 @@ struct Internal {
   void delete_sweep_binary (const sweep_binary &sb);
   bool can_sweep_clause (Clause *c);
   bool sweep_flip (int);
-  int sweep_flip_and_implicant (int);
   bool sweep_extract_fixed (Sweeper &sweeper, int lit);
 
   // factor
@@ -1440,15 +1446,10 @@ struct Internal {
   int walk_pick_lit (Walker &walker, ClauseOrBinary);
   int walk_pick_lit (Walker &, Clause *);
   bool walk_flip_lit (Walker &, int lit);
-  int walk_pick_lit (Walker &walker, TaggedBinary c);
+  int walk_pick_lit (Walker &walker,
+                     ClauseOrBinary::clause_or_binary::TaggedBinary c);
   int walk_round (int64_t limit, bool prev);
   void walk ();
-
-  int walk_full_occs_round (int64_t limit, bool prev);
-  void walk_full_occs ();
-  void walk_full_occs_save_minimum (WalkerFO &);
-  void make_clauses_along_occurrences (WalkerFO &walker, int lit);
-  void make_clauses_along_unsatisfied (WalkerFO &walker, int lit);
 
   int walk_ddfw_round (int64_t limit, bool prev);
   void walk_ddfw ();
@@ -1569,9 +1570,9 @@ struct Internal {
 
   // Internal functions to enable explicit search limits.
   //
-  void limit_terminate (int);
-  void limit_decisions (int);     // Force decision limit.
-  void limit_conflicts (int);     // Force conflict limit.
+  void limit_terminate (int64_t);
+  void limit_decisions (int64_t); // Force decision limit.
+  void limit_conflicts (int64_t); // Force conflict limit.
   void limit_preprocessing (int); // Enable 'n' preprocessing rounds.
   void limit_local_search (int);  // Enable 'n' local search rounds.
   void limit_ticks (int64_t);     // Force ticks limit.
@@ -1579,7 +1580,7 @@ struct Internal {
   // External versions can access limits by 'name'.
   //
   static bool is_valid_limit (const char *name);
-  bool limit (const char *name, int); // 'true' if 'name' valid
+  bool limit (const char *name, int64_t); // 'true' if 'name' valid
 
   // Set all the CDCL search limits and increments for scheduling
   // inprocessing, restarts, clause database reductions, etc.
@@ -1615,15 +1616,16 @@ struct Internal {
   int preprocess (bool always);
   int local_search_round (int round);
   int local_search ();
-  int lucky_phases ();
+  int lucky_phases (bool update_limit);
   int cdcl_loop_with_inprocessing ();
   void reset_solving ();
   int solve (bool preprocess_only = false);
   void finalize (int);
 
   //
-  int lookahead ();
+  int lookahead (int &);
   CubesWithStatus generate_cubes (int, int);
+  CubesWithStatus solve_and_generate_cubes (int, int);
   int most_occurring_literal ();
   int lookahead_probing ();
   int lookahead_next_probe ();
@@ -1637,8 +1639,8 @@ struct Internal {
 #ifndef QUIET
   // Built in profiling in 'profile.cpp' (see also 'profile.hpp').
   //
-  void start_profiling (Profile &p, double);
-  void stop_profiling (Profile &p, double);
+  void start_profiling (Profile &p, double, int64_t);
+  void stop_profiling (Profile &p, double, int64_t);
 
   double update_profiles (); // Returns 'time ()'.
   void print_profile ();
@@ -1722,7 +1724,7 @@ struct Internal {
   }
   void melt (int lit) {
     int idx = vidx (lit);
-    if ((size_t) idx < frozentab.size ()) {
+    if ((size_t) idx >= frozentab.size ()) {
       LOG ("variable %d completely molten", idx);
       return;
     }
@@ -1759,7 +1761,7 @@ struct Internal {
   //
   void new_proof_on_demand ();
   void force_lrat ();                    // sets lrat=true
-  void resize_unit_clauses_idx ();       // resizes unit_clauses_idx
+  void resize_unit_clause_idx ();        // resizes unit_clause_idx
   void close_trace (bool stats = false); // Stop proof tracing.
   void flush_trace (bool stats = false); // Flush proof trace file.
   void trace (File *);                   // Start write proof file.
@@ -1929,12 +1931,14 @@ inline int External::fixed (int elit) const {
 // data race issue (it also has been declared 'volatile').
 
 inline bool Internal::terminated_asynchronously (int factor) {
-  // First way of asynchronous termination is through 'terminate' which sets
-  // the 'termination_forced' flag directly.  The second way is through a
-  // call back to a 'terminator' if it is non-zero, which however is costly.
+  // First way of asynchronous termination is through 'terminate' or
+  // 'catch_signal' which sets the 'termination_forced' flag directly.
+  // The second way is through a call back to a 'terminator' if it is
+  // non-zero, which however is costly.
   //
   if (termination_forced) {
     LOG ("termination asynchronously forced");
+    VERBOSE (2, "termination forced");
     return true;
   }
 
@@ -1997,7 +2001,8 @@ inline bool Internal::search_limits_hit () {
   }
 
   if (lim.ticks >= 0 &&
-      stats.ticks.search[0] + stats.ticks.search[1] >= lim.ticks) {
+      stats.ticks_search_unstable + stats.ticks_search_stable >=
+          lim.ticks) {
     LOG ("ticks limit %" PRId64 " reached", lim.ticks);
     return true;
   }

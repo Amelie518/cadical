@@ -54,12 +54,14 @@ void Internal::factor_mode (bool redundant_only) {
     enlarge_zero (largecount, max_lit);
 
   vector<Clause *> candidates;
-  int64_t &ticks = stats.ticks.factor;
+  int64_t &ticks = stats.ticks_factor;
   ticks += 1 + cache_lines (clauses.size (), sizeof (Clause *));
 
   // push binary clauses on the occurrence stack.
   for (const auto &c : clauses) {
     ticks++;
+    if (terminated_asynchronously ())
+      return;
     if (c->garbage)
       continue;
     if (redundant_only && !c->redundant)
@@ -93,6 +95,8 @@ void Internal::factor_mode (bool redundant_only) {
   const unsigned rounds = opts.factorcandrounds;
   unsigned candidates_before = 0;
   for (unsigned round = 1; !opts.factorxor && round <= rounds; round++) {
+    if (terminated_asynchronously ())
+      return;
     LOG ("factor round %d", round);
     if (candidates.size () == candidates_before)
       break;
@@ -126,11 +130,14 @@ void Internal::factor_mode (bool redundant_only) {
   }
 
   // finally push remaining clause on the occurrence stack
-  for (const auto &c : candidates)
+  for (const auto &c : candidates) {
+    if (terminated_asynchronously ())
+      return;
     for (const auto &lit : *c)
       occs (lit).push_back (c);
+  }
 
-  PHASE ("factor", stats.factor,
+  PHASE ("factor", stats.factorings,
          "initialized %zd clauses using %" PRId64 " ticks",
          candidates.size (), ticks);
 }
@@ -159,9 +166,10 @@ Factoring::Factoring (Internal *i, int64_t l)
 }
 
 Factoring::~Factoring () {
-  assert (counted.empty ());
-  assert (nounted.empty ());
-  assert (flauses.empty ());
+  // breaks when memory allocation fails during factor
+  // assert (counted.empty ());
+  // assert (nounted.empty ());
+  // assert (flauses.empty ());
   internal->release_quotients (*this);
   schedule.erase (); // actually not necessary
 }
@@ -233,7 +241,7 @@ size_t Internal::first_factor (Factoring &factoring, int factor) {
   LOG ("quotient[0] factor %d size %zu", factor, res);
   // This invariant can of course be broken by previous factorings
   // assert (res > 1);
-  stats.ticks.factor += ticks;
+  stats.ticks_factor += ticks;
   return res;
 }
 
@@ -273,6 +281,7 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
     return 0;
   // init quotient.
   Quotient *res = new Quotient (first_factor);
+  DeferDeletePtr<Quotient> delete_res (res);
   // these are set to 0 for sanity (but not used).
   res->next = 0;
   res->prev = 0;
@@ -286,7 +295,7 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
   // a clause d (containing -first_factor).
   // The two clauses should coincide except on one literal.
   const int64_t limit = factoring.limit;
-  int64_t ticks = stats.ticks.factor;
+  int64_t ticks = stats.ticks_factor;
   ticks += cache_lines (occs (first_factor).size (), sizeof (Clause *));
   for (auto *c : occs (first_factor)) {
     ticks++;
@@ -295,6 +304,8 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
     if (c->size < 3)
       continue;
     if (ticks > limit)
+      break;
+    if (terminated_asynchronously ())
       break;
     for (auto &lit : *c) {
       markfact (lit, NOUNTED);
@@ -417,7 +428,7 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
         best_third = third;
       } else if (opts.factorxorrand && tmp == matches) {
         Random random (internal->opts.seed);
-        random += stats.factor + other;
+        random += stats.factorings + other;
         if (random.generate_bool ()) {
           matches = tmp;
           best_second = other;
@@ -427,7 +438,7 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
     }
   }
 
-  stats.ticks.factor = ticks;
+  stats.ticks_factor = ticks;
   // Remove all clauses except for the best.
   // Ensure that no clause is kept multiple times (due to duplicated
   // matching clause) with the "swept" flag.
@@ -481,6 +492,7 @@ Quotient *Internal::xorite_quotient (Factoring &factoring, int first_factor,
   *reduction_ptr = matches - 4;
   assert (!factoring.quotients.xorites);
   factoring.quotients.xorites = res;
+  delete_res.release ();
   return res;
 }
 
@@ -599,15 +611,15 @@ int Internal::next_factor (Factoring &factoring, unsigned *next_count_ptr) {
     for (const auto &other : *c)
       if (getfact (other, QUOTIENT))
         unmarkfact (other, QUOTIENT);
-    stats.ticks.factor += ticks;
+    stats.ticks_factor += ticks;
     ticks = 0;
-    if (stats.ticks.factor > factoring.limit)
+    if (stats.ticks_factor > factoring.limit)
       break;
   }
   clear_flauses (flauses);
   unsigned next_count = 0;
   int next = 0;
-  if (stats.ticks.factor <= factoring.limit) {
+  if (stats.ticks_factor <= factoring.limit) {
     unsigned ties = 0;
     for (const auto &lit : counted) {
       const unsigned lit_count = count[vlit (lit)];
@@ -731,7 +743,7 @@ void Internal::factorize_next (Factoring &factoring, int next,
     i++;
   }
   clear_flauses (flauses);
-  stats.ticks.factor += ticks;
+  stats.ticks_factor += ticks;
 
   assert (expected_next_count <= next_clauses.size ());
   (void) expected_next_count;
@@ -1116,10 +1128,11 @@ void Internal::delete_unfactored (Quotient *q) {
   for (auto c : q->qlauses) {
     eagerly_remove_from_occurences (c);
     mark_garbage (c);
-    stats.literals_unfactored += c->size;
-    stats.clauses_unfactored++;
+    stats.factor_removed_lits += c->size;
     if (c->redundant)
-      stats.clauses_unfactored_redundant++;
+      stats.factor_removed_red++;
+    else
+      stats.factor_removed_irr++;
   }
 }
 
@@ -1300,7 +1313,7 @@ void Internal::adjust_scores_and_phases_of_fresh_variables (
       bumped (lit) = ++queue.bumped;
       lit = links[lit].next;
     }
-    stats.bumped = queue.bumped;
+    stats.vars_bumped = queue.bumped;
     update_queue_unassigned (queue.last);
 
   } else if (opts.factorbumpqueue == 1) {
@@ -1356,7 +1369,7 @@ void Internal::adjust_scores_and_phases_of_fresh_variables (
       bumped (lit) = ++queue.bumped;
       lit = links[lit].next;
     }
-    stats.bumped = queue.bumped;
+    stats.vars_bumped = queue.bumped;
     update_queue_unassigned (queue.last);
 
   } // else if (opts.factorbumpqueue == 2)
@@ -1396,12 +1409,12 @@ bool Internal::run_factorization (int64_t limit) {
 #ifndef QUIET
   unsigned factored = 0;
 #endif
-  int64_t *ticks = &stats.ticks.factor;
+  int64_t *ticks = &stats.ticks_factor;
   VERBOSE (3, "factorization limit of %" PRIu64 " ticks", limit - *ticks);
 
   while (!unsat && !done && !factoring.schedule.empty ()) {
     const unsigned ufirst = factoring.schedule.pop_front ();
-    VERBOSE (3, "next factor candidate %d", ufirst);
+    LOG ("next factor candidate %d", ufirst);
     const int first = u2i (ufirst);
     const int first_idx = vidx (first);
     if (!active (first_idx))
@@ -1414,7 +1427,8 @@ bool Internal::run_factorization (int64_t limit) {
       VERBOSE (2, "factorization ticks limit hit");
       break;
     }
-    if (terminated_asynchronously ())
+    if (terminated_asynchronously ()) // TODO: somehow a ticks update is
+                                      // missed with this
       break;
     Flags &f = flags (first_idx);
     const unsigned bit = 1u << (first < 0);
@@ -1517,7 +1531,7 @@ bool Internal::factor () {
   if (!v_active)
     return false;
   size_t log_active = log10 (v_active);
-  size_t eliminations = stats.elimrounds;
+  size_t eliminations = stats.eliminations;
   size_t delay = opts.factordelay;
   size_t delay_limit = eliminations + delay;
   if (delay && log_active > delay_limit) {
@@ -1529,64 +1543,70 @@ bool Internal::factor () {
   }
   // The following assertion fails if there are *only* user propagator
   // clauses (which are redundant).
-  // assert (stats.mark.factor || clauses.empty ());
-  if (last.factor.marked >= stats.mark.factor) {
+  // assert (stats.mark_factor || clauses.empty ());
+  if (last.factor.marked >= stats.mark_factor) {
     VERBOSE (3,
              "factorization skipped as no literals have been"
              "marked to be added (%" PRIu64 " < %" PRIu64 ")",
-             last.factor.marked, stats.mark.factor);
+             last.factor.marked, stats.mark_factor);
     return false;
   }
   assert (!level);
-  const bool is_preprocessing = !stats.factor;
+  const bool is_preprocessing = !stats.factorings;
 
-  SET_EFFORT_LIMIT (limit, factor, stats.factor);
+  SET_EFFORT_LIMIT (limit, factor, stats.factorings);
   if (preprocessing)
     limit += opts.factoriniticks * 1e6;
 
   mark_duplicated_binary_clauses_as_garbage ();
 
-  START_SIMPLIFIER (factor, FACTOR);
-  stats.factor++;
+  MODE_SCOPE_SIMPLIFY (FACTOR);
+  PROFILE_SCOPE_SIMPLIFY (factor);
+  stats.factorings++;
 
-#ifndef QUIET
   struct {
-    int64_t variables, clauses, ticks;
-  } before, after, delta;
-  before.variables = stats.variables_extension + stats.variables_original;
-  before.ticks = stats.ticks.factor;
-  before.clauses = stats.current.irredundant;
+    int64_t
+#ifndef QUIET
+        variables,
+        clauses,
 #endif
+        ticks;
+  } before, after, delta;
+#ifndef QUIET
+  before.variables = stats.variables_extension + stats.variables_original;
+  before.clauses = stats.clauses_now_irr;
+#endif
+  before.ticks = stats.ticks_factor;
 
   // TODO: redundant mode sometimes?
   factor_mode (!is_preprocessing && opts.factorredundant == 3);
   bool completed = run_factorization (limit);
+
   reset_factor_mode ();
 
   propagated = 0;
   if (!unsat && !propagate ()) {
     learn_empty_clause ();
   }
-
+  after.ticks = stats.ticks_factor;
+  delta.ticks = after.ticks - before.ticks;
 #ifndef QUIET
   after.variables = stats.variables_extension + stats.variables_original;
-  after.clauses = stats.current.irredundant;
-  after.ticks = stats.ticks.factor;
+  after.clauses = stats.clauses_now_irr;
   delta.variables = after.variables - before.variables;
   delta.clauses = before.clauses - after.clauses;
-  delta.ticks = after.ticks - before.ticks;
   VERBOSE (2, "used %f million factorization ticks", delta.ticks * 1e-6);
-  phase ("factorization", stats.factor,
+  phase ("factorization", stats.factorings,
          "introduced %" PRId64 " extension variables %.0f%%",
          delta.variables, percent (delta.variables, before.variables));
-  phase ("factorization", stats.factor,
+  phase ("factorization", stats.factorings,
          "removed %" PRId64 " irredundant clauses %.0f%%", delta.clauses,
          percent (delta.clauses, before.clauses));
 #endif
+  stats.ticks += delta.ticks;
 
   if (completed)
-    last.factor.marked = stats.mark.factor;
-  STOP_SIMPLIFIER (factor, FACTOR);
+    last.factor.marked = stats.mark_factor;
   return true;
 }
 

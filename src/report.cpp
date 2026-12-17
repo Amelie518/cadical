@@ -59,7 +59,7 @@ u  vivified tier1 clauses
 v  vivified tier2 clauses
 w  vivified tier3 clauses
 x  vivified irredundant clauses
-=  sweeping to find equivalences using Kitten
+=  sweeping to find equivalences using Citten
 f  factor (BVA)
 
 The order of the list follows the occurrences of 'report' in the source
@@ -117,9 +117,13 @@ Report::Report (const char *h, int precision, int min, double value)
 // prefix 'i'.  To add another statistics column, add a corresponding line
 // here.  If you want to report something else add 'report (..)' functions.
 
-#define TIME opts.reportsolve ? solve_time () : time ()
+#define TIME \
+  (opts.reportsystem ? (opts.reportsolve ? solve_time () : time ()) : 0)
 
-#define MB (current_resident_set_size () / (double) (1l << 20))
+#define MB \
+  (opts.reportsystem \
+       ? (current_resident_set_size () / (double) (1l << 20)) \
+       : 0)
 
 #define REMAINING (percent (active (), stats.variables_original))
 
@@ -135,10 +139,10 @@ Report::Report (const char *h, int precision, int min, double value)
   REPORT ("MB", 0, 2, MB) \
   REPORT ("level", 0, 2, averages.current.level) \
   REPORT ("reductions", 0, 1, stats.reductions) \
-  REPORT ("restarts", 0, 3, stats.restarts) \
+  REPORT ("restarts", 0, 3, stats.restart) \
   REPORT ("rate", 0, 2, averages.current.decisions) \
   REPORT ("conflicts", 0, 4, stats.conflicts) \
-  REPORT ("redundant", 0, 4, stats.current.redundant) \
+  REPORT ("redundant", 0, 4, stats.clauses_now_red) \
   REPORT ("size/glue", 1, 2, \
           relative (averages.current.size, averages.current.glue.slow)) \
   REPORT ("size", 0, 1, averages.current.size) \
@@ -146,7 +150,7 @@ Report::Report (const char *h, int precision, int min, double value)
   REPORT ("tier1", 0, 1, tier1[stable]) \
   REPORT ("tier2", 0, 1, tier2[stable]) \
   REPORT ("trail", -1, 2, TRAIL) \
-  REPORT ("irredundant", 0, 4, stats.current.irredundant) \
+  REPORT ("irredundant", 0, 4, stats.clauses_now_irr) \
   REPORT ("variables", 0, 3, active ()) \
   REPORT ("remaining", -1, 2, REMAINING)
 
@@ -232,7 +236,7 @@ void Internal::report (char type, int verbose) {
     print_prefix ();
     fputc ('\n', stdout);
     delete[] line;
-    lim.report = 19;
+    lim.report = opts.reportheader;
   } else
     lim.report--;
   print_prefix ();

@@ -38,8 +38,9 @@ struct Limit {
 
   // How often rephased during (1) or out (0) of stabilization.
   //
-  int64_t rephased[2] = {0,0};
+  int64_t rephased[2] = {0, 0};
 
+  int64_t lucky; // conflict limit for next 'lucky'
   // Current elimination bound per eliminated variable.
   //
   int64_t elimbound;
@@ -136,8 +137,9 @@ struct Inc {
 #define SET_EFFORT_LIMIT(LIMIT, NAME, THRESHHOLD) \
   int64_t LIMIT; \
   do { \
-    const int64_t OLD_LIMIT = stats.ticks.NAME; \
-    const int64_t TICKS = stats.ticks.search[0] + stats.ticks.search[1]; \
+    const int64_t OLD_LIMIT = stats.ticks_##NAME; \
+    const int64_t TICKS = \
+        stats.ticks_search_unstable + stats.ticks_search_stable; \
     const int64_t LAST = last.NAME.ticks; \
     int64_t REFERENCE = TICKS - LAST; \
     if (!REFERENCE || !stats.conflicts) { \

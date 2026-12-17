@@ -25,7 +25,7 @@ bool Internal::rephasing () {
     return false;
   if (opts.rephase == 2) {
     if (stable)
-      return stats.stabconflicts > lim.rephase;
+      return stats.stable_conflicts > lim.rephase;
     else
       return false;
   }
@@ -37,10 +37,9 @@ bool Internal::rephasing () {
 // Pick the original default phase.
 
 char Internal::rephase_original () {
-  stats.rephased.original++;
+  stats.rephased_original++;
   signed char val = opts.phase ? 1 : -1; // original = initial
-  PHASE ("rephase", stats.rephased.total, "switching to original phase %d",
-         val);
+  PHASE ("rephase", stats.rephased, "switching to original phase %d", val);
   for (auto idx : vars)
     phases.saved[idx] = val;
   return 'O';
@@ -49,9 +48,9 @@ char Internal::rephase_original () {
 // Pick the inverted original default phase.
 
 char Internal::rephase_inverted () {
-  stats.rephased.inverted++;
+  stats.rephased_inverted++;
   signed char val = opts.phase ? -1 : 1; // original = -initial
-  PHASE ("rephase", stats.rephased.total,
+  PHASE ("rephase", stats.rephased,
          "switching to inverted original phase %d", val);
   for (auto idx : vars)
     phases.saved[idx] = val;
@@ -61,9 +60,8 @@ char Internal::rephase_inverted () {
 // Flip the current phase.
 
 char Internal::rephase_flipping () {
-  stats.rephased.flipped++;
-  PHASE ("rephase", stats.rephased.total,
-         "flipping all phases individually");
+  stats.rephased_flipped++;
+  PHASE ("rephase", stats.rephased, "flipping all phases individually");
   for (auto idx : vars)
     phases.saved[idx] *= -1;
   return 'F';
@@ -72,10 +70,10 @@ char Internal::rephase_flipping () {
 // Complete random picking of phases.
 
 char Internal::rephase_random () {
-  stats.rephased.random++;
-  PHASE ("rephase", stats.rephased.total, "resetting all phases randomly");
+  stats.rephased_random++;
+  PHASE ("rephase", stats.rephased, "resetting all phases randomly");
   Random random (opts.seed);       // global seed
-  random += stats.rephased.random; // different every time
+  random += stats.rephased_random; // different every time
   for (auto idx : vars)
     phases.saved[idx] = random.generate_bool () ? -1 : 1;
   return '#';
@@ -85,8 +83,8 @@ char Internal::rephase_random () {
 // See code and comments in 'update_target_and_best' in 'backtrack.cpp'
 
 char Internal::rephase_best () {
-  stats.rephased.best++;
-  PHASE ("rephase", stats.rephased.total,
+  stats.rephased_best++;
+  PHASE ("rephase", stats.rephased,
          "overwriting saved phases by best phases");
   signed char val;
   for (auto idx : vars)
@@ -98,12 +96,10 @@ char Internal::rephase_best () {
 // Trigger local search 'walk' in 'walk.cpp'.
 
 char Internal::rephase_walk () {
-  stats.rephased.walk++;
-  PHASE ("rephase", stats.rephased.total,
+  stats.rephased_walk++;
+  PHASE ("rephase", stats.rephased,
          "starting local search to improve current phase");
-  if (opts.walkfullocc == 1)
-    walk_full_occs ();
-  else if (opts.walkfullocc == 2)
+  if (opts.walkalgo == 1)
     walk_ddfw ();
   else
     walk ();
@@ -114,13 +110,13 @@ char Internal::rephase_walk () {
 
 void Internal::rephase () {
 
-  stats.rephased.total++;
+  stats.rephased++;
   last.stabilize.rephased++;
-  assert (last.stabilize.rephased <= stats.rephased.total);
-  PHASE ("rephase", stats.rephased.total,
+  assert (last.stabilize.rephased <= stats.rephased);
+  PHASE ("rephase", stats.rephased,
          "reached rephase limit %" PRId64 " after %" PRId64 " conflicts",
          lim.rephase,
-         opts.rephase == 2 ? stats.stabconflicts : stats.conflicts);
+         opts.rephase == 2 ? stats.stable_conflicts : stats.conflicts);
 
   // Report current 'target' and 'best' and then set 'rephased' below, which
   // will trigger reporting the new 'target' and 'best' after updating it in
@@ -324,8 +320,7 @@ void Internal::rephase () {
         type = rephase_flipping ();
       else // seems important for BMC due to our unsynchronized rephasing
         type = rephase_original ();
-    }
-    else
+    } else
       switch ((count - 1) % 4) {
       case 0:
         type = rephase_random ();
@@ -380,11 +375,12 @@ void Internal::rephase () {
   copy_phases (phases.target);
   // resetting target_assigned is not in `update_target_and_best`.
 
-  int64_t delta = opts.rephaseint * (stats.rephased.total + 1);
+  int64_t delta = opts.rephaseint * (stats.rephased + 1);
   lim.rephase =
-      (opts.rephase == 2 ? stats.stabconflicts : stats.conflicts) + delta;
+      (opts.rephase == 2 ? stats.stable_conflicts : stats.conflicts) +
+      delta;
 
-  PHASE ("rephase", stats.rephased.total,
+  PHASE ("rephase", stats.rephased,
          "new rephase limit %" PRId64 " after %" PRId64 " conflicts",
          lim.rephase, delta);
 

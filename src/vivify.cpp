@@ -64,7 +64,7 @@ namespace CaDiCaL {
 inline void Internal::vivify_subsume_clause (Clause *subsuming,
                                              Clause *subsumed) {
   assert (subsumed != subsuming);
-  stats.vivifysubs++;
+  stats.vivify_subsumed++;
 #ifndef NDEBUG
   assert (subsuming);
   assert (subsumed);
@@ -89,29 +89,21 @@ inline void Internal::vivify_subsume_clause (Clause *subsuming,
   LOG (subsumed, "subsumed to be deleted");
   LOG (subsuming, "subsuming to be (un)deleted");
   if (subsumed->redundant && subsuming->redundant &&
-      subsuming->glue < subsumed->glue) {
+      subsumed->glue < subsuming->glue) {
     promote_clause (subsuming, subsumed->glue);
   }
   if (subsumed->redundant) {
-    stats.subred++;
-    ++stats.vivifysubred;
+    stats.subsumed_redundant++;
+    ++stats.vivify_subsumed_red;
   } else {
-    stats.subirr++;
-    ++stats.vivifysubirr;
+    stats.subsumed_irredundant++;
+    ++stats.vivify_subsumed_irr;
   }
   if (subsuming->garbage) {
     assert (subsuming->size == 2);
     LOG (subsuming,
          "binary subsuming clause was already deleted, so undeleting");
-    subsuming->garbage = false;
-    subsuming->glue = 1;
-    ++stats.current.total;
-    if (subsuming->redundant)
-      stats.current.redundant++;
-    else
-      stats.current.irredundant++, stats.irrlits += subsuming->size;
-    stats.garbage.literals -= subsuming->size;
-    --stats.garbage.clauses;
+    undelete_clause (subsuming);
   }
   if (subsumed->redundant || !subsuming->redundant) {
     mark_garbage (subsumed);
@@ -126,20 +118,32 @@ inline void Internal::vivify_subsume_clause (Clause *subsuming,
 // proof tracers.
 inline void Internal::demote_clause (Clause *c) {
   stats.subsumed++;
-  stats.vivifydemote++;
+  stats.vivify_demote++;
   LOG (c, "demoting");
   assert (!c->redundant);
   mark_removed (c);
   c->redundant = true;
-  assert (stats.current.irredundant > 0);
-  stats.current.irredundant--;
-  assert (stats.added.irredundant > 0);
-  stats.added.irredundant--;
-  stats.irrlits -= c->size;
-  stats.current.redundant++;
-  stats.added.redundant++;
+  assert (stats.clauses_now_irr > 0);
+  stats.clauses_now_irr--;
+  assert (stats.clauses_irredundant > 0);
+  stats.clauses_irredundant--;
+  stats.irredundant_literals -= c->size;
+  stats.clauses_now_red++;
+  stats.clauses_redundant++;
   c->glue = c->size - 1;
-  // ... and keep 'stats.added.total'.
+  // ... and keep 'stats.clauses'.
+}
+
+inline void Internal::undelete_clause (Clause *c) {
+  c->garbage = false;
+  c->glue = 1;
+  ++stats.clauses_now_total;
+  if (c->redundant)
+    stats.clauses_now_red++;
+  else
+    stats.clauses_now_irr++, stats.irredundant_literals += c->size;
+  stats.garbage_literals -= c->size;
+  --stats.garbage_clauses;
 }
 
 /*------------------------------------------------------------------------*/
@@ -151,7 +155,7 @@ inline void Internal::demote_clause (Clause *c) {
 // (large) clauses which are currently vivified.
 
 inline void Internal::vivify_assign (int lit, Clause *reason) {
-  require_mode (VIVIFY);
+  MODE_REQUIRE (VIVIFY);
   const int idx = vidx (lit);
   assert (!vals[idx]);
   assert (!flags (idx).eliminated () || !reason);
@@ -175,7 +179,7 @@ inline void Internal::vivify_assign (int lit, Clause *reason) {
 // Assume negated literals in candidate clause.
 
 void Internal::vivify_assume (int lit) {
-  require_mode (VIVIFY);
+  MODE_REQUIRE (VIVIFY);
   level++;
   control.emplace_back (lit, get_trail_size ());
   LOG ("vivify decide %d", lit);
@@ -189,9 +193,9 @@ void Internal::vivify_assume (int lit) {
 // to that code for more explanation on how propagation is implemented.
 
 bool Internal::vivify_propagate (int64_t &ticks) {
-  require_mode (VIVIFY);
+  MODE_REQUIRE (VIVIFY);
   assert (!unsat);
-  START (propagate);
+  PROFILE_SCOPE (propagate);
   const size_t before = propagated2 = propagated;
   for (;;) {
     if (propagated2 != trail.size ()) {
@@ -297,10 +301,10 @@ bool Internal::vivify_propagate (int64_t &ticks) {
       break;
   }
   const size_t delta = propagated2 - before;
-  stats.propagations.vivify += static_cast<int64_t> (delta);
+  stats.propagations_vivify += static_cast<int64_t> (delta);
+  stats.propagations += static_cast<int64_t> (delta);
   if (conflict)
     LOG (conflict, "conflict");
-  STOP (propagate);
   return !conflict;
 }
 
@@ -412,8 +416,8 @@ void Internal::flush_vivification_schedule (std::vector<Clause *> &schedule,
     PHASE ("vivify", stats.vivifications,
            "flushed %" PRId64 " subsumed scheduled clauses", subsumed);
 
-  stats.vivifysubs += subsumed;
-  stats.vivifyflushed += subsumed;
+  stats.vivify_subsumed += subsumed;
+  stats.vivify_flushed += subsumed;
 
   if (subsumed) {
     schedule.resize (j - schedule.begin ());
@@ -484,7 +488,7 @@ void Internal::vivify_strengthen (Clause *c, int64_t &ticks) {
     assert (!val (unit));
     assign_unit (unit);
     // lrat_chain.clear ();   done in search_assign
-    stats.vivifyunits++;
+    stats.vivify_units++;
 
     bool ok = vivify_propagate (ticks);
     if (!ok)
@@ -530,7 +534,7 @@ void Internal::vivify_strengthen (Clause *c, int64_t &ticks) {
   clause.clear ();
   mark_garbage (c);
   lrat_chain.clear ();
-  ++stats.vivifystrs;
+  ++stats.vivify_strength;
 }
 
 // When shortening clauses, we have to update the watched literals.
@@ -630,6 +634,8 @@ void Internal::vivify_analyze (Clause *start, bool &subsumes,
       if (reason != start && reason->redundant) {
         const int new_glue = recompute_glue (reason);
         promote_clause (reason, new_glue);
+      } else if (reason != start && reason->garbage) {
+        undelete_clause (reason);
       }
       if (subsumes) {
         assert (reason);
@@ -727,6 +733,8 @@ void Internal::vivify_deduce (Clause *candidate, Clause *conflict,
     if (reason != candidate && reason->redundant) {
       const int new_glue = recompute_glue (reason);
       promote_clause (reason, new_glue);
+    } else if (reason != candidate && reason->garbage) {
+      undelete_clause (reason);
     }
     if (subsumes) {
       assert (candidate != reason);
@@ -771,6 +779,7 @@ void Internal::vivify_deduce (Clause *candidate, Clause *conflict,
 bool Internal::vivify_shrinkable (const std::vector<int> &sorted,
                                   Clause *conflict) {
 
+  LOG (conflict, "checking shrinkable");
   unsigned count_implied = 0;
   for (auto lit : sorted) {
     const signed char value = val (lit);
@@ -810,16 +819,16 @@ bool Internal::vivify_shrinkable (const std::vector<int> &sorted,
 inline void Internal::vivify_increment_stats (const Vivifier &vivifier) {
   switch (vivifier.tier) {
   case Vivify_Mode::TIER1:
-    ++stats.vivifystred1;
+    ++stats.vivify_strength_tier1;
     break;
   case Vivify_Mode::TIER2:
-    ++stats.vivifystred2;
+    ++stats.vivify_strength_tier2;
     break;
   case Vivify_Mode::TIER3:
-    ++stats.vivifystred3;
+    ++stats.vivify_strength_tier3;
     break;
   case Vivify_Mode::IRREDUNDANT:
-    ++stats.vivifystrirr;
+    ++stats.vivify_strength_irr;
     break;
   }
 }
@@ -841,12 +850,12 @@ bool Internal::vivify_instantiate (
   assert (val (lit));
   backtrack_without_updating_phases (level - 1);
   assert (val (lit) == 0);
-  stats.vivifydecs++;
+  stats.vivify_decisions++;
   vivify_assume (lit);
   bool ok = vivify_propagate (ticks);
   if (!ok) {
     LOG (c, "instantiate success with literal %d in", lit);
-    stats.vivifyinst++;
+    stats.vivify_instantiated++;
     // strengthen clause
     if (lrat) {
       clear_analyzed_literals ();
@@ -930,7 +939,7 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
   // clause becomes assigned during propagation, we can stop.
   //
   LOG (c, "vivification checking");
-  stats.vivifychecks++;
+  stats.vivify_checks++;
 
   // If the decision 'level' is non-zero, then we can reuse decisions for
   // the previous candidate, and avoid re-propagating them.  In preliminary
@@ -986,7 +995,7 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
         const int decision = control[l].decision;
         if (-lit == decision) {
           LOG ("reusing decision %d at decision level %d", decision, l);
-          ++stats.vivifyreused;
+          ++stats.vivify_reused;
           if (++l > level)
             break;
         } else {
@@ -1066,7 +1075,7 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
 
     assert (!tmp);
 
-    stats.vivifydecs++;
+    stats.vivify_decisions++;
     vivify_assume (-lit);
     LOG ("negated decision %d score %" PRIu64 "", lit, noccs (lit));
 
@@ -1128,7 +1137,7 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
   } else if (subsume && c->redundant) {
     LOG (c, "vivification implied");
     mark_garbage (c);
-    ++stats.vivifyimplied;
+    ++stats.vivify_implied;
     res = true;
   } else if ((conflict || subsume) && !c->redundant && !redundant) {
     if (opts.vivifydemote) {
@@ -1138,8 +1147,9 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
       promote_clause (c, new_glue);
       res = false;
     } else {
+      LOG (c, "vivify implied by irredundant clauses");
       mark_garbage (c);
-      ++stats.vivifyimplied;
+      ++stats.vivify_implied;
       res = true;
     }
   } else if (subsume) {
@@ -1148,7 +1158,7 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
     assert (!c->redundant);
     assert (redundant);
     res = false;
-    ++stats.vivifyimplied;
+    ++stats.vivify_implied;
   } else {
     assert (level > 2);
     assert ((size_t) level == sorted.size ());
@@ -1176,18 +1186,19 @@ bool Internal::vivify_clause (Vivifier &vivifier, Clause *c) {
   ignore = nullptr;
 
   if (res) {
+    stats.vivified++;
     switch (vivifier.tier) {
     case Vivify_Mode::IRREDUNDANT:
-      ++stats.vivifiedirred;
+      ++stats.vivified_irr;
       break;
     case Vivify_Mode::TIER1:
-      ++stats.vivifiedtier1;
+      ++stats.vivified_tier1;
       break;
     case Vivify_Mode::TIER2:
-      ++stats.vivifiedtier2;
+      ++stats.vivified_tier2;
       break;
     case Vivify_Mode::TIER3:
-      ++stats.vivifiedtier3;
+      ++stats.vivified_tier3;
       break;
     }
   }
@@ -1582,21 +1593,21 @@ void Internal::vivify_round (Vivifier &vivifier, int64_t ticks_limit) {
   // Remember old values of counters to summarize after each round with
   // verbose messages what happened in that round.
   //
-  int64_t checked = stats.vivifychecks;
-  int64_t subsumed = stats.vivifysubs;
-  int64_t strengthened = stats.vivifystrs;
-  int64_t units = stats.vivifyunits;
+  int64_t checked = (int64_t) stats.vivify_checks;
+  int64_t subsumed = (int64_t) stats.vivify_subsumed;
+  int64_t strengthened = (int64_t) stats.vivify_strength;
+  int64_t units = (int64_t) stats.vivify_units;
 
   auto scheduled = static_cast<int64_t> (schedule.size ());
-  stats.vivifysched += scheduled;
+  stats.vivify_scheduled += scheduled;
 
   PHASE ("vivify", stats.vivifications,
          "scheduled %" PRId64 " clauses to be vivified %.0f%%", scheduled,
-         percent (scheduled, stats.current.irredundant));
+         percent (scheduled, stats.clauses_now_irr));
 
   // Limit the number of propagations during vivification as in 'probe'.
   //
-  const int64_t limit = ticks_limit - stats.ticks.vivify;
+  const int64_t limit = ticks_limit - stats.ticks_vivify;
   assert (limit >= 0);
 
   // the clauses might still contain set literals, so propagation since the
@@ -1679,15 +1690,16 @@ void Internal::vivify_round (Vivifier &vivifier, int64_t ticks_limit) {
     }
   }
 
-  checked = stats.vivifychecks - checked;
-  subsumed = stats.vivifysubs - subsumed;
-  strengthened = stats.vivifystrs - strengthened;
-  units = stats.vivifyunits - units;
-
+  checked = (int64_t) stats.vivify_checks - checked;
   PHASE ("vivify", stats.vivifications,
          "checked %" PRId64 " clauses %.02f%% of %" PRId64
          " scheduled using %" PRIu64 " ticks",
          checked, percent (checked, scheduled), scheduled, vivifier.ticks);
+
+  subsumed = (int64_t) stats.vivify_subsumed - subsumed;
+  strengthened = (int64_t) stats.vivify_strength - strengthened;
+  units = (int64_t) stats.vivify_units - units;
+
   if (units)
     PHASE ("vivify", stats.vivifications,
            "found %" PRId64 " units %.02f%% of %" PRId64 " checked", units,
@@ -1704,7 +1716,8 @@ void Internal::vivify_round (Vivifier &vivifier, int64_t ticks_limit) {
 
   stats.subsumed += subsumed;
   stats.strengthened += strengthened;
-  stats.ticks.vivify += vivifier.ticks;
+  stats.ticks_vivify += vivifier.ticks;
+  stats.ticks += vivifier.ticks;
 
   const bool unsuccessful = !(subsumed + strengthened + units);
   report (vivifier.tag, unsuccessful);
@@ -1749,7 +1762,7 @@ bool Internal::vivify () {
     return false;
   if (!opts.vivify)
     return false;
-  if (!stats.current.irredundant)
+  if (!stats.clauses_now_irr)
     return false;
   if (level)
     backtrack ();
@@ -1760,7 +1773,8 @@ bool Internal::vivify () {
 
   private_steps = true;
 
-  START_SIMPLIFIER (vivify, VIVIFY);
+  MODE_SCOPE_SIMPLIFY (VIVIFY);
+  PROFILE_SCOPE_SIMPLIFY (vivify);
   stats.vivifications++;
 
   // the effort is normalized by dividing by sumeffort below, hence no need
@@ -1773,11 +1787,11 @@ bool Internal::vivify () {
           ? 0
           : (double) opts.vivifyirredeff;
   double sumeffort = tier1effort + tier2effort + tier3effort + irreffort;
-  if (!stats.current.redundant)
+  if (!stats.clauses_now_red)
     tier1effort = tier2effort = tier3effort = 0;
   if (!sumeffort)
     sumeffort = irreffort = 1;
-  int64_t total = totallimit - stats.ticks.vivify;
+  int64_t total = totallimit - stats.ticks_vivify;
 
   PHASE ("vivify", stats.vivifications,
          "vivification limit of %" PRId64 " ticks", total);
@@ -1805,18 +1819,19 @@ bool Internal::vivify () {
   // TODO: count against ticks.vivify directly instead of this unholy
   // shifting.
   vivify_initialize (vivifier, init_ticks);
-  stats.ticks.vivify += init_ticks;
-  int64_t limit = stats.ticks.vivify;
+  stats.ticks_vivify += init_ticks;
+  stats.ticks += init_ticks;
+  int64_t limit = stats.ticks_vivify;
   const int64_t shared_effort = (double) init_ticks / 4.0;
   if (opts.vivifytier1) {
     set_vivifier_mode (vivifier, Vivify_Mode::TIER1);
-    if (limit < stats.ticks.vivify)
-      limit = stats.ticks.vivify;
+    if (limit < stats.ticks_vivify)
+      limit = stats.ticks_vivify;
     const int64_t effort = (total * tier1effort) / sumeffort;
     assert (std::numeric_limits<int64_t>::max () - (int64_t) effort >=
             limit);
     limit += effort;
-    if (limit - shared_effort > stats.ticks.vivify) {
+    if (limit - shared_effort > stats.ticks_vivify) {
       limit -= shared_effort;
       assert (limit >= 0);
       vivify_round (vivifier, limit);
@@ -1830,13 +1845,13 @@ bool Internal::vivify () {
     // save memory (well, not really as we
     // already reached the peak memory)
     erase_vector (vivifier.schedule_tier1 ());
-    if (limit < stats.ticks.vivify)
-      limit = stats.ticks.vivify;
+    if (limit < stats.ticks_vivify)
+      limit = stats.ticks_vivify;
     const int64_t effort = (total * tier2effort) / sumeffort;
     assert (std::numeric_limits<int64_t>::max () - (int64_t) effort >=
             limit);
     limit += effort;
-    if (limit - shared_effort > stats.ticks.vivify) {
+    if (limit - shared_effort > stats.ticks_vivify) {
       limit -= shared_effort;
       assert (limit >= 0);
       set_vivifier_mode (vivifier, Vivify_Mode::TIER2);
@@ -1849,13 +1864,13 @@ bool Internal::vivify () {
 
   if (!unsat && tier3effort) {
     erase_vector (vivifier.schedule_tier2 ());
-    if (limit < stats.ticks.vivify)
-      limit = stats.ticks.vivify;
+    if (limit < stats.ticks_vivify)
+      limit = stats.ticks_vivify;
     const int64_t effort = (total * tier3effort) / sumeffort;
     assert (std::numeric_limits<int64_t>::max () - (int64_t) effort >=
             limit);
     limit += effort;
-    if (limit - shared_effort > stats.ticks.vivify) {
+    if (limit - shared_effort > stats.ticks_vivify) {
       limit -= shared_effort;
       assert (limit >= 0);
       set_vivifier_mode (vivifier, Vivify_Mode::TIER3);
@@ -1868,27 +1883,29 @@ bool Internal::vivify () {
 
   if (!unsat && irreffort) {
     erase_vector (vivifier.schedule_tier3 ());
-    if (limit < stats.ticks.vivify)
-      limit = stats.ticks.vivify;
+    if (limit < stats.ticks_vivify)
+      limit = stats.ticks_vivify;
     const int64_t effort = (total * irreffort) / sumeffort;
     assert (std::numeric_limits<int64_t>::max () - (int64_t) effort >=
             limit);
     limit += effort;
-    if (limit - shared_effort > stats.ticks.vivify) {
+    if (limit - shared_effort > stats.ticks_vivify) {
       limit -= shared_effort;
       assert (limit >= 0);
       set_vivifier_mode (vivifier, Vivify_Mode::IRREDUNDANT);
-      const int64_t old = stats.vivifystrirr;
-      const int64_t old_tried = stats.vivifychecks;
+      const int64_t old = (int64_t) stats.vivify_strength_irr;
+      const int64_t old_tried = (int64_t) stats.vivify_checks;
       vivify_round (vivifier, limit);
-      if (stats.vivifychecks - old_tried == 0 ||
-          (float) (stats.vivifystrirr - old) /
-                  (float) (stats.vivifychecks - old_tried) <
-              0.01) {
+      const int64_t vivify_tried = stats.vivify_checks - old_tried;
+      const int64_t vivified = stats.vivify_strength_irr - old;
+      unsigned vivifyirredbumpdel = opts.vivifyirredbumpdel;
+      if (vivifyirredbumpdel == 1 &&
+          relative (vivified, vivify_tried) < 0.01)
+        vivifyirredbumpdel = 0;
+      if (vivifyirredbumpdel)
         delaying_vivify_irredundant.bumpreasons.bump_delay ();
-      } else {
+      else
         delaying_vivify_irredundant.bumpreasons.reduce_delay ();
-      }
     } else {
       delaying_vivify_irredundant.bumpreasons.bump_delay ();
       LOG ("building the schedule already used our entire ticks budget for "
@@ -1897,7 +1914,6 @@ bool Internal::vivify () {
   }
 
   reset_noccs ();
-  STOP_SIMPLIFIER (vivify, VIVIFY);
 
   private_steps = false;
   assert (!ignore);

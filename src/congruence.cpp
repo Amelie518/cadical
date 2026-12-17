@@ -1,17 +1,15 @@
 #include "congruence.hpp"
-#include "clause.hpp"
+
 #include "internal.hpp"
-#include "util.hpp"
-#include <algorithm>
+
 #include <cstdint>
 #include <iterator>
-#include <utility>
 #include <vector>
-
 namespace CaDiCaL {
 
 Closure::Closure (Internal *i)
-    : internal (i), table (Hash (nonces)) // 128, Hash (nonces)
+    : dummy_search_gate (0), internal (i),
+      table (Hash (nonces)) // 128, Hash (nonces)
 #ifdef LOGGING
       ,
       fresh_id (internal->clause_id)
@@ -20,6 +18,11 @@ Closure::Closure (Internal *i)
   dummy_search_gate = Gate::new_gate (2, false);
   dummy_search_gate->lhs = 0;
   dummy_search_gate->garbage = false;
+}
+
+Closure::~Closure () {
+  Gate::delete_gate (dummy_search_gate);
+  reset_closure ();
 }
 
 char &Closure::lazy_propagated (int lit) {
@@ -135,26 +138,43 @@ void check_correct_ite_flags (const Gate *const g) {
 
 /*------------------------------------------------------------------------*/
 Gate *Gate::new_gate (size_t n, bool lrat) {
-  void *raw = malloc (sizeof (Gate) + n * sizeof (int));
-  Gate *g = new (raw) Gate ();
+  size_t bytes = Gate::bytes (n);
+  Gate *g = (Gate *) new char[bytes];
+  DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
+  g->lrat_reasons = nullptr;
+  g->lhs = (0);
+  g->garbage = (false);
+  g->indexed = (false);
+  g->marked = (false);
+  g->size = 0;
+  g->tag = Gate_Type::And_Gate;
+  g->degenerated_gate = Special_Gate::NORMAL;
   if (lrat) {
     g->lrat_reasons = new Gate::LRAT_Reasons ();
   }
+  delete_g.release ();
   return g;
 }
 
 Gate *Gate::new_gate (const std::vector<int> &v, bool lrat) {
   const int n = v.size ();
   size_t bytes = Gate::bytes (n);
-  void *raw = malloc (bytes);
-  DeferDeleteArray<char> clause_delete ((char *) raw);
-  Gate *g = new (raw) Gate (n);
+  Gate *g = (Gate *) new char[bytes];
+  DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
+  g->lrat_reasons = nullptr;
+  g->lhs = (0);
+  g->garbage = (false);
+  g->indexed = (false);
+  g->marked = (false);
+  g->size = (n);
+  g->tag = Gate_Type::And_Gate;
+  g->degenerated_gate = Special_Gate::NORMAL;
   for (int i = 0; i < n; ++i)
     g->rhs[i] = v[i];
-  clause_delete.release ();
   if (lrat) {
     g->lrat_reasons = new Gate::LRAT_Reasons ();
   }
+  delete_g.release ();
   return g;
 }
 
@@ -162,25 +182,34 @@ Gate *Gate::new_gate (const_literal_iterator begin,
                       const_literal_iterator end, bool lrat) {
   const int n = end - begin;
   size_t bytes = Gate::bytes (n);
-  void *raw = malloc (bytes);
-  DeferDeleteArray<char> clause_delete ((char *) raw);
-  Gate *g = new (raw) Gate (n);
-
+  Gate *g = (Gate *) new char[bytes];
+  DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
+  g->lrat_reasons = nullptr;
+  g->lhs = (0);
+  g->garbage = (false);
+  g->indexed = (false);
+  g->marked = (false);
+  g->size = (n);
+  g->tag = Gate_Type::And_Gate;
+  g->degenerated_gate = Special_Gate::NORMAL;
   auto u = begin;
   for (int i = 0; i < n; ++i, ++u) {
     assert (u < end);
     g->rhs[i] = *u;
   }
-  clause_delete.release ();
   if (lrat) {
     g->lrat_reasons = new Gate::LRAT_Reasons ();
   }
+  delete_g.release ();
   return g;
 }
 
-void Gate::delete_gate (Gate *g) {
-  delete g->lrat_reasons;
-  free (g);
+void Gate::delete_gate (Gate *&g) {
+  if (g) {
+    delete g->lrat_reasons;
+    delete[] (g);
+  }
+  g = 0;
 }
 
 void Gate::resize (int n) {
@@ -281,7 +310,9 @@ bool Closure::find_binary (int lit, int other) const {
 void Closure::extract_binaries () {
   if (!internal->opts.congruencebinaries)
     return;
-  START (extractbinaries);
+  if (internal->terminated_asynchronously ())
+    return;
+  PROFILE_SCOPE (extractbinaries);
   offsetsize.resize (internal->max_var * 2 + 3, make_pair (0, 0));
 
   // in kissat this is done during watch clearing. TODO: consider doing this
@@ -293,6 +324,9 @@ void Closure::extract_binaries () {
       continue;
     if (c->size > 2)
       continue;
+    if (internal->terminated_asynchronously ()) {
+      return;
+    }
     assert (c->size == 2);
     const int lit = c->literals[0];
     const int other = c->literals[1];
@@ -301,6 +335,9 @@ void Closure::extract_binaries () {
     binaries.push_back (CompactBinary (c, c->id,
                                        already_sorted ? lit : other,
                                        already_sorted ? other : lit));
+  }
+  if (internal->terminated_asynchronously ()) {
+    return;
   }
 
   MSORT (internal->opts.radixsortlim, begin (binaries), end (binaries),
@@ -328,6 +365,10 @@ void Closure::extract_binaries () {
 
   const size_t size = internal->clauses.size ();
   for (size_t i = 0; i < size; ++i) {
+    if (internal->terminated_asynchronously ()) {
+      return;
+    }
+
     Clause *d = internal->clauses[i]; // binary clauses are appended, so
                                       // reallocation possible
     if (d->garbage)
@@ -372,12 +413,17 @@ void Closure::extract_binaries () {
   }
   lrat_chain.clear ();
 
-  offsetsize.clear ();
+  erase_vector (offsetsize);
 
   // kissat has code to remove duplicates, which we have already removed
   // before starting congruence
+  if (internal->terminated_asynchronously ()) {
+    return;
+  }
+
   MSORT (internal->opts.radixsortlim, begin (binaries), end (binaries),
          compact_binary_rank (internal), compact_binary_order (internal));
+
   const size_t new_size = binaries.size ();
   {
     size_t i = 0;
@@ -397,13 +443,12 @@ void Closure::extract_binaries () {
     binaries.resize (i);
   }
   binaries.clear ();
-  STOP (extractbinaries);
   VERBOSE (2,
            "[congruence-%" PRId64
            "] extracted %zu binaries (plus %zu already "
            "present and %zu "
            "duplicates)",
-           internal->stats.congruence.rounds, extracted, already_present,
+           internal->stats.congruence_rounds, extracted, already_present,
            duplicated);
 }
 
@@ -666,11 +711,8 @@ int Closure::find_eager_representative_and_compress (int lit) {
     eager_representative (lit) = res;
     Clause *equiv = add_tmp_binary_clause (-lit, res);
     equiv->hyper = true;
-
-    if (internal->lrat && equiv) {
-      eager_representative_id (lit) = equiv->id;
-    }
     if (internal->lrat) {
+      eager_representative_id (lit) = equiv->id;
       lrat_chain = std::move (tmp_lrat_chain);
     }
   } else if (path_length == 2) {
@@ -783,8 +825,8 @@ LRAT_ID Closure::representative_id (int lit) const {
 void Closure::mark_garbage (Gate *g) {
   LOG (g, "marking as garbage");
   assert (!g->garbage);
-  g->garbage = true;
   garbage.push_back (g);
+  g->garbage = true;
 }
 
 bool Closure::remove_gate (GatesTable::iterator git) {
@@ -964,9 +1006,9 @@ void Closure::rewrite_clause_to_clause_vector (Clause *c, int except) {
 }
 
 Clause *Closure::new_tmp_clause (std::vector<int> &clause) {
-  assert (internal->lrat);
+  assert (internal->lrat || internal->proof);
   assert (!clause.empty ());
-  assert (!lrat_chain.empty ());
+  assert (!internal->lrat || !lrat_chain.empty ());
   bool clear = false;
 
   LOG (clause, "learn new tmp clause");
@@ -1017,18 +1059,24 @@ Clause *Closure::new_tmp_clause (std::vector<int> &clause) {
   // This might be compiler dependent though. Crucial for correctness.
   //
   assert (c->bytes () == bytes);
+#ifdef LOGGING
+  if (internal->opts.logpointer)
+    LOG (c, "new pointer %p", (void *) c);
+  else
+    LOG (c, "new");
+#endif
 
-  clause_delete.release ();
-  LOG (c, "new pointer %p", (void *) c);
-
+  if (internal->proof)
+    internal->proof->add_derived_clause (internal->clause_id, false, clause,
+                                         lrat_chain);
   if (clear)
     clause.clear ();
 
-  if (internal->proof) {
-    internal->proof->add_derived_clause (c, lrat_chain);
-  }
   extra_clauses.push_back (c);
+  clause_delete.release ();
+
   assert (internal->lrat_chain.empty ());
+
   return c;
 }
 
@@ -1040,14 +1088,13 @@ Clause *Closure::new_clause () {
     clear = true;
   }
 
+  if (internal->proof)
+    internal->proof->add_derived_clause (internal->clause_id + 1, false,
+                                         clause, lrat_chain);
   Clause *c = internal->new_clause (false);
 
   if (clear)
     internal->clause.clear ();
-
-  if (internal->proof) {
-    internal->proof->add_derived_clause (c, lrat_chain);
-  }
 
   return c;
 }
@@ -1414,7 +1461,7 @@ bool Closure::learn_congruence_unit (int lit) {
     return true;
   }
   LOG ("adding unit %s", LOGLIT (lit));
-  ++internal->stats.congruence.units;
+  ++internal->stats.congruence_units;
   assert (!internal->lrat || !lrat_chain.empty ());
   if (val_lit < 0) {
     if (internal->lrat) {
@@ -1793,7 +1840,7 @@ bool Closure::really_merge_literals (
   representative (larger_repr) = smaller_repr;
   representative (-larger_repr) = -smaller_repr;
   schedule_literal (larger_repr);
-  ++internal->stats.congruence.congruent;
+  ++internal->stats.congruent;
   assert (lrat_chain.empty ());
   return true;
 }
@@ -1832,14 +1879,14 @@ inline void Closure::promote_clause (Clause *c) {
   c->redundant = false;
   if (internal->proof)
     internal->proof->strengthen (c->id);
-  internal->stats.current.irredundant++;
-  internal->stats.added.irredundant++;
-  internal->stats.irrlits += c->size;
-  assert (internal->stats.current.redundant > 0);
-  internal->stats.current.redundant--;
-  assert (internal->stats.added.redundant > 0);
-  internal->stats.added.redundant--;
-  // ... and keep 'stats.added.total'.
+  internal->stats.clauses_now_irr++;
+  internal->stats.clauses_irredundant++;
+  internal->stats.irredundant_literals += c->size;
+  assert (internal->stats.clauses_now_red > 0);
+  internal->stats.clauses_now_red--;
+  assert (internal->stats.clauses_redundant > 0);
+  internal->stats.clauses_redundant--;
+  // ... and keep 'stats.clauses'.
 }
 
 // This function is rather tricky for LRAT. If you have 2 = 1 and 3=4 you
@@ -1994,13 +2041,13 @@ bool Closure::merge_literals_from_clauses (int lit, int other, Clause *c1,
   representative (larger_repr) = smaller_repr;
   representative (-larger_repr) = -smaller_repr;
   schedule_literal (larger_repr);
-  ++internal->stats.congruence.congruent;
+  ++internal->stats.congruent;
   return true;
 }
 
 /*------------------------------------------------------------------------*/
 inline Gate_Occurrence &Closure::goccs (int lit) {
-  return gtab[internal->vlit (lit)];
+  return gatetab[internal->vlit (lit)];
 }
 
 void Closure::connect_goccs (Gate *g, int lit) {
@@ -2044,7 +2091,7 @@ void Closure::init_closure () {
     it.current_lit = 0, it.clause = nullptr;
 #endif
   scheduled.resize (internal->max_var + 1);
-  gtab.resize (2 * internal->max_var + 3);
+  gatetab.resize (2 * internal->max_var + 3);
   for (auto v : internal->vars) {
     representative (v) = v;
     representative (-v) = -v;
@@ -2052,7 +2099,7 @@ void Closure::init_closure () {
     eager_representative (-v) = -v;
   }
   units = internal->propagated;
-  Random rand (internal->stats.congruence.rounds);
+  Random rand (internal->stats.congruence_rounds);
   for (uint64_t &n : nonces) {
     n = static_cast<uint64_t> (1) | rand.next ();
   }
@@ -2508,8 +2555,9 @@ void Closure::update_and_gate (Gate *g, GatesTable::iterator it, int src,
                                                extra_reasons_ulit);
       if (merge_literals (g, g, g->lhs, g->rhs[0], extra_reasons_lit,
                           extra_reasons_ulit)) {
-        ++internal->stats.congruence.unaries;
-        ++internal->stats.congruence.unary_and;
+        assert (garbage);
+        ++internal->stats.congruence_unary;
+        ++internal->stats.congruence_unary_and;
       }
     }
   } else {
@@ -2525,8 +2573,10 @@ void Closure::update_and_gate (Gate *g, GatesTable::iterator it, int src,
         produce_lrat_for_and_merge (g, h, extra_reasons_lit2,
                                     extra_reasons_ulit2);
       if (merge_literals (g, h, g->lhs, h->lhs, extra_reasons_lit2,
-                          extra_reasons_ulit2))
-        ++internal->stats.congruence.ands;
+                          extra_reasons_ulit2)) {
+        assert (garbage);
+        ++internal->stats.congruence_ands;
+      }
     } else {
       assert (g->indexed);
       assert (it != table.end ());
@@ -2548,7 +2598,7 @@ void Closure::update_and_gate (Gate *g, GatesTable::iterator it, int src,
 
 void Closure::update_xor_gate (Gate *g, GatesTable::iterator git) {
   assert (g->tag == Gate_Type::XOr_Gate);
-  assert (!internal->unsat && chain.empty ());
+  assert (!internal->unsat);
   LOG (g, "updating");
   bool garbage = true;
   assert (g->arity () == 0 || internal->clause.empty ());
@@ -2601,12 +2651,12 @@ void Closure::update_xor_gate (Gate *g, GatesTable::iterator git) {
       learn_congruence_unit (-g->rhs[0]);
     } else if (merge_literals (g->lhs, g->rhs[0], reasons_implication,
                                reasons_back)) {
-      ++internal->stats.congruence.unaries;
-      ++internal->stats.congruence.unary_and;
+      ++internal->stats.congruence_unary;
+      ++internal->stats.congruence_unary_and;
     }
     assert (clause.empty ());
   } else {
-    Gate *h = find_xor_gate (g);
+    Gate *h = find_xor_gate (g, g);
     if (h) {
       assert (garbage);
       std::vector<LRAT_ID> reasons_implication, reasons_back;
@@ -2617,7 +2667,8 @@ void Closure::update_xor_gate (Gate *g, GatesTable::iterator git) {
           h->lhs, reasons_implication, reasons_back);
       if (merge_literals (g, h, g->lhs, h->lhs, reasons_implication,
                           reasons_back)) {
-        ++internal->stats.congruence.xors;
+        assert (garbage);
+        ++internal->stats.congruence_xors;
       }
       delete_proof_chain ();
     } else {
@@ -2706,8 +2757,8 @@ void Closure::simplify_and_gate (Gate *g) {
   std::vector<LRAT_ID> reasons_lrat_src, reasons_lrat_usrc;
 
   update_and_gate (g, git, 0, 0, 0, 0, falsifies, 0);
-  ++internal->stats.congruence.simplified_ands;
-  ++internal->stats.congruence.simplified;
+  ++internal->stats.congruence_simp_ands;
+  ++internal->stats.congruence_simplified;
 }
 
 bool Closure::simplify_gate (Gate *g) {
@@ -2780,7 +2831,7 @@ Gate *Closure::find_gate_lits (const vector<int> &rhs, Gate_Type typ,
     auto git = table.find (dummy_search_gate);
     if (git != std::end (table))
       h = *git;
-    assert (h != (Gate*)1);
+    assert (h != (Gate *) 1);
     assert (!except || h != except);
   } else {
     auto it = table.find (dummy_search_gate, except);
@@ -2846,7 +2897,7 @@ Gate *Closure::find_gate_lits (const_literal_iterator begin,
     assert (!except || h != except);
   } else {
     auto it = table.find (dummy_search_gate, except);
-    if (it != table.end())
+    if (it != table.end ())
       h = *it;
 #if 0
     // standard C++ version
@@ -2902,10 +2953,12 @@ Gate *Closure::new_and_gate (Clause *base_clause, int lhs) {
 
   Gate *h = find_and_lits (this->rhs);
   Gate *g = Gate::new_gate (this->rhs, internal->lrat);
+  DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
   g->lhs = lhs;
   g->tag = Gate_Type::And_Gate;
   if (internal->lrat) {
     g->neg_lhs_id () = LitClausePair (lhs, base_clause);
+    assert (g->lrat_reasons);
     for (auto i : lrat_chain_and_gate)
       g->pos_lhs_ids ().push_back (i);
 #ifdef LOGGING
@@ -2934,8 +2987,9 @@ Gate *Closure::new_and_gate (Clause *base_clause, int lhs) {
     if (merge_literals (g, h, lhs, h->lhs, reasons_lrat_src,
                         reasons_lrat_usrc)) {
       LOG ("found merged literals");
-      ++internal->stats.congruence.ands;
+      ++internal->stats.congruence_ands;
     }
+    delete_g.release ();
     Gate::delete_gate (g);
     return nullptr;
   } else {
@@ -2947,7 +3001,8 @@ Gate *Closure::new_and_gate (Clause *base_clause, int lhs) {
     g->indexed = true;
 
     table.insert (g);
-    ++internal->stats.congruence.gates;
+    delete_g.release ();
+    ++internal->stats.congruence_gates;
 #ifdef LOGGING
     g->id = fresh_id++;
 #endif
@@ -2956,7 +3011,7 @@ Gate *Closure::new_and_gate (Clause *base_clause, int lhs) {
       connect_goccs (g, lit);
     }
   }
-  ++internal->stats.congruence.and_gates;
+  ++internal->stats.congruence_gates_and;
   return g;
 }
 
@@ -3053,8 +3108,6 @@ Clause *Closure::add_binary_clause (int a, int b) {
   const bool already_sorted = internal->vlit (a) < internal->vlit (b);
   binaries.push_back (CompactBinary (res, res->id, already_sorted ? a : b,
                                      already_sorted ? b : a));
-  if (!full_watching)
-    new_unwatched_binary_clauses.push_back (res);
   LOG (res, "learning clause");
   internal->clause.clear ();
   if (internal->lrat) {
@@ -3369,12 +3422,15 @@ void Closure::extract_and_gates () {
   assert (!full_watching);
   if (!internal->opts.congruenceand)
     return;
-  START (extractands);
+  if (internal->terminated_asynchronously ())
+    return;
+  PROFILE_SCOPE (extractands);
 
   marks.resize (internal->max_var * 2 + 3);
   init_and_gate_extraction ();
-#ifndef QUIET
-  const int64_t gates_before = internal->stats.congruence.and_gates;
+#if !defined(QUIET) && !defined(NMETRICS)
+  const int64_t gates_before =
+      (int64_t) internal->stats.congruence_gates_and;
 #endif
   const size_t size = internal->clauses.size ();
   for (size_t i = 0; i < size && !internal->terminated_asynchronously ();
@@ -3396,13 +3452,14 @@ void Closure::extract_and_gates () {
     assert (lrat_chain.empty ());
   }
 
+#if !defined(QUIET) && !defined(NMETRICS)
   VERBOSE (2,
            "[congruence-%" PRId64 "] "
            "found %" PRIu64 " AND gates",
-           internal->stats.congruence.rounds,
-           internal->stats.congruence.and_gates - gates_before);
+           internal->stats.congruence_rounds,
+           internal->stats.congruence_gates_and - gates_before);
+#endif
   reset_and_gate_extraction ();
-  STOP (extractands);
 }
 
 /*------------------------------------------------------------------------*/
@@ -3425,8 +3482,8 @@ bool parity_lits (const vector<int> &lits) {
   return res;
 }
 
-// Increments a vector of literals, whose signs are seen as a binary number.
-// This is useful for XOR gates.
+// Increments a vector of literals, whose signs are seen as a binary
+// number. This is useful for XOR gates.
 void inc_lits (vector<int> &lits) {
   bool carry = true;
   for (size_t i = 0; i < lits.size () && carry; ++i) {
@@ -3482,6 +3539,8 @@ void Closure::check_implied () {
 void Closure::add_xor_shrinking_proof_chain (Gate *g, int pivot) {
   assert (internal->clause.empty ());
   assert (clause.empty ());
+  assert (unsimplified.empty ());
+  assert (chain.empty ());
   if (!internal->proof)
     return;
   LOG (g, "starting XOR shrinking proof chain");
@@ -3492,7 +3551,6 @@ void Closure::add_xor_shrinking_proof_chain (Gate *g, int pivot) {
                                         pivot);
     gate_sort_lrat_reasons (first, pivot, g->lhs);
   }
-
   auto &clause = internal->clause;
 
   const int lhs = g->lhs;
@@ -3510,16 +3568,19 @@ void Closure::add_xor_shrinking_proof_chain (Gate *g, int pivot) {
     LOG (pair.clause, "key %d", pair.current_lit);
   }
 #endif
+  LRAT_ID id1 = -1;
+  LRAT_ID id2 = -1;
+
   for (unsigned i = 0; i != end; ++i) {
     while (i && parity != parity_lits (clause))
       inc_lits (clause);
     LOG (clause, "xor shrinking clause");
     if (!internal->lrat) {
       clause.push_back (pivot);
-      check_and_add_to_proof_chain (clause);
+      id1 = check_and_add_to_proof_chain (clause);
       clause.pop_back ();
       clause.push_back (-pivot);
-      check_and_add_to_proof_chain (clause);
+      id2 = check_and_add_to_proof_chain (clause);
       clause.pop_back ();
     }
     if (internal->lrat) {
@@ -3533,8 +3594,30 @@ void Closure::add_xor_shrinking_proof_chain (Gate *g, int pivot) {
         newclauses.push_back (LitClausePair (0, c));
         lrat_chain.clear ();
       } else {
-        check_and_add_to_proof_chain (clause);
+        // we have to keep this clause as it is justifying the XOR
+        // gate (and want to delete it later).
+        new_tmp_clause (clause);
+        if (internal->proof) {
+          clause.push_back (pivot);
+          internal->proof->delete_clause (id1, false, clause);
+          clause.pop_back ();
+          clause.push_back (-pivot);
+          internal->proof->delete_clause (id2, false, clause);
+          clause.pop_back ();
+        }
       }
+    } else if (!internal->lrat) {
+      // push the two clauses to the chain (the unit will be derived
+      // later from those two clauses). Like LRAT, but we do not
+      // allocate all clauses as clauses.
+      assert (internal->proof);
+      assert (clause.size () == 1);
+      clause.push_back (pivot);
+      add_clause_to_chain (clause, id1);
+      clause.pop_back ();
+      clause.push_back (-pivot);
+      add_clause_to_chain (clause, id2);
+      clause.pop_back ();
     }
     if (clause.size () == 1)
       return;
@@ -3582,20 +3665,23 @@ void Closure::check_xor_gate_implied (Gate const *const g) {
   clause.clear ();
 }
 
-Gate *Closure::find_xor_lits (const vector<int> &rhs) {
+Gate *Closure::find_xor_lits (const vector<int> &rhs, Gate *except) {
   assert (is_sorted (begin (rhs), end (rhs),
                      sort_literals_by_var_smaller (internal)));
-  return find_gate_lits (rhs, Gate_Type::XOr_Gate);
+  return find_gate_lits (rhs, Gate_Type::XOr_Gate, except);
 }
 
-Gate *Closure::find_xor_gate (const Gate *const g) {
+Gate *Closure::find_xor_gate (const Gate *const g, Gate *except) {
   assert (g->tag == Gate_Type::XOr_Gate);
   assert (is_sorted (begin (*g), end (*g),
                      sort_literals_by_var_smaller (internal)));
-  return find_gate_lits (begin (*g), end (*g), Gate_Type::XOr_Gate);
+  return find_gate_lits (begin (*g), end (*g), Gate_Type::XOr_Gate, except);
 }
 
-void Closure::reset_xor_gate_extraction () { internal->clear_occs (); }
+void Closure::reset_xor_gate_extraction () {
+  internal->clear_occs ();
+  glargecounts.clear (); // reused by ITEs
+}
 
 bool Closure::normalize_ite_lits_gate (Gate *g) {
   int *rhs = g->rhs;
@@ -3769,6 +3855,7 @@ void Closure::add_ite_turned_and_binary_clauses (Gate *g) {
 void Closure::simplify_unit_xor_lrat_clauses (
     const vector<LitClausePair> &source, int lhs) {
   assert (internal->lrat);
+  assert (lrat_chain.empty ());
   for (auto pair : source) {
     rewrite_clause_to_clause_vector (pair.clause, lhs);
     if (lrat_chain.size ()) {
@@ -3903,8 +3990,8 @@ void Closure::produce_lrat_chain_for_xor_merge (
 }
 
 // this function needs to either put the clauses from
-// lrat_chain_and_gate into g->pos_neg_ids or clear it or do something with
-// it if you merge gates.
+// lrat_chain_and_gate into g->pos_neg_ids or clear it or do something
+// with it if you merge gates.
 Gate *Closure::new_xor_gate (const vector<LitClausePair> &glauses,
                              int lhs) {
   rhs.clear ();
@@ -3924,12 +4011,13 @@ Gate *Closure::new_xor_gate (const vector<LitClausePair> &glauses,
     produce_lrat_chain_for_xor_merge (g, g->lhs, glauses, lhs,
                                       reasons_implication, reasons_back);
     if (merge_literals (g->lhs, lhs, reasons_implication, reasons_back)) {
-      ++internal->stats.congruence.xors;
+      ++internal->stats.congruence_xors;
     }
     delete_proof_chain ();
     assert (internal->unsat || chain.empty ());
   } else {
     g = Gate::new_gate (rhs, internal->lrat);
+    DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
     g->lhs = lhs;
     g->tag = Gate_Type::XOr_Gate;
     g->garbage = false;
@@ -3938,7 +4026,8 @@ Gate *Closure::new_xor_gate (const vector<LitClausePair> &glauses,
       for (auto pair : glauses)
         g->pos_lhs_ids ().push_back (pair);
     table.insert (g);
-    ++internal->stats.congruence.gates;
+    delete_g.release ();
+    ++internal->stats.congruence_gates;
 #ifdef LOGGING
     g->id = fresh_id++;
 #endif
@@ -3948,7 +4037,7 @@ Gate *Closure::new_xor_gate (const vector<LitClausePair> &glauses,
       connect_goccs (g, lit);
     }
   }
-  ++internal->stats.congruence.xor_gates;
+  ++internal->stats.congruence_gates_xor;
   return g;
 }
 
@@ -4111,13 +4200,14 @@ void Closure::init_xor_gate_extraction (std::vector<Clause *> &candidates) {
   }
 
   for (auto c : candidates) {
+    if (internal->terminated_asynchronously ())
+      return;
     for (auto lit : *c)
       internal->occs (lit).push_back (c);
   }
 
-  VERBOSE (
-      2, "connected %zu large clauses %.0f%%", candidates.size (),
-      percent (candidates.size (), internal->stats.current.irredundant));
+  VERBOSE (2, "connected %zu large clauses %.0f%%", candidates.size (),
+           percent (candidates.size (), internal->stats.clauses_now_irr));
 }
 
 Clause *Closure::find_large_xor_side_clause (std::vector<int> &lits) {
@@ -4317,9 +4407,12 @@ void Closure::extract_xor_gates () {
   assert (!full_watching);
   if (!internal->opts.congruencexor)
     return;
-  START (extractxors);
-#ifndef QUIET
-  const int64_t gates_before = internal->stats.congruence.xor_gates;
+  if (internal->terminated_asynchronously ())
+    return;
+  PROFILE_SCOPE (extractxors);
+#if !defined(QUIET) && !defined(NMETRICS)
+  const int64_t gates_before =
+      (int64_t) internal->stats.congruence_gates_xor;
 #endif
   LOG ("starting extracting XOR");
   std::vector<Clause *> candidates = {};
@@ -4327,19 +4420,26 @@ void Closure::extract_xor_gates () {
   for (auto c : candidates) {
     if (internal->unsat)
       break;
+    if (internal->terminated_asynchronously ()) {
+      return;
+    }
+
     if (c->garbage)
       continue;
     extract_xor_gates_with_base_clause (c);
   }
+#if !defined(QUIET) && !defined(NMETRICS)
   VERBOSE (2, "[congruence-%" PRId64 "] found %" PRId64 " XOR gates",
-           internal->stats.congruence.rounds,
-           internal->stats.congruence.xor_gates - gates_before);
+           internal->stats.congruence_rounds,
+           internal->stats.congruence_gates_xor - gates_before);
+#endif
   reset_xor_gate_extraction ();
-  STOP (extractxors);
 }
 
 /*------------------------------------------------------------------------*/
 void Closure::find_units () {
+  if (internal->terminated_asynchronously ())
+    return;
   size_t units = 0;
   for (auto v : internal->vars) {
   RESTART:
@@ -4382,7 +4482,8 @@ void Closure::find_units () {
 
 void Closure::find_equivalences () {
   assert (!internal->unsat);
-
+  if (internal->terminated_asynchronously ())
+    return;
   for (auto v : internal->vars) {
   RESTART:
     if (!internal->flags (v).active ())
@@ -4416,7 +4517,8 @@ void Closure::find_equivalences () {
       if (marked (-other)) {
         int lit_repr = find_representative (lit);
         int other_repr = find_representative (other);
-        LOG ("found equivalence %d %d with %d and %d as the representative",
+        LOG ("found equivalence %d %d with %d and %d as the "
+             "representative",
              lit, other, lit_repr, other_repr);
         if (lit_repr != other_repr) {
           // if (internal->lrat) {
@@ -4424,9 +4526,10 @@ void Closure::find_equivalences () {
           //   // if you have 2 = 1 and 3=4
           //   // you cannot add 2=3. You really to connect the
           //   representatives directly
-          //   // therefore you actually need to learn the clauses 2->3->4
-          //   and -2->1 and vice-versa eager_representative_id (other) =
-          //   marked_mu1 (-other).clause->id; eager_representative_id
+          //   // therefore you actually need to learn the clauses
+          //   2->3->4 and -2->1 and vice-versa eager_representative_id
+          //   (other) = marked_mu1 (-other).clause->id;
+          //   eager_representative_id
           //   (-other) = w.clause->id; assert (eager_representative_id
           //   (other) != -1); LOG ("lrat: %d (%zd) %d (%zd)", other,
           //   eager_representative_id (other), -other,
@@ -4456,7 +4559,7 @@ void Closure::find_equivalences () {
   mu1_ids.clear ();
   shrink_vector (mu1_ids);
   VERBOSE (2, "[congruence-%" PRId64 "] found %zd equivalences",
-           internal->stats.congruence.rounds, schedule.size ());
+           internal->stats.congruence_rounds, schedule.size ());
 }
 
 /*------------------------------------------------------------------------*/
@@ -4468,8 +4571,8 @@ void Closure::rewrite_and_gate (Gate *g, int dst, int src, LRAT_ID id1,
   if (!gate_contains (g, src))
     return;
   if (internal->val (src)) {
-    // In essence the code below does the same thing as simplify_and_gate
-    // but the necessary LRAT chain are different.
+    // In essence the code below does the same thing as
+    // simplify_and_gate but the necessary LRAT chain are different.
     simplify_and_gate (g);
     return;
   }
@@ -4522,9 +4625,9 @@ void Closure::rewrite_and_gate (Gate *g, int dst, int src, LRAT_ID id1,
         continue;
     }
     if (lit == -dst) {
-      // TODO: kissat handles this case, but this cannot happen unless the
-      // and-gate was already a tautology, which handle properly during the
-      // ITE->AND gate conversion.
+      // TODO: kissat handles this case, but this cannot happen unless
+      // the and-gate was already a tautology, which handle properly
+      // during the ITE->AND gate conversion.
       assert (!dst_count);
       assert (!not_dst_count);
       ++not_dst_count;
@@ -4546,10 +4649,10 @@ void Closure::rewrite_and_gate (Gate *g, int dst, int src, LRAT_ID id1,
     // We remove all assigned literals except the falsified literal such
     // that we can produce an LRAT chain
     //
-    // Obviously there are exceptions that make everything more complicated,
-    // in particular when we do not need the gate anymore, like in: 3 := And
-    // 1@0+=1 3 Then assertion will fail (like the `assert (i)`) but it does
-    // not matter.
+    // Obviously there are exceptions that make everything more
+    // complicated, in particular when we do not need the gate anymore,
+    // like in: 3 := And 1@0+=1 3 Then assertion will fail (like the
+    // `assert (i)`) but it does not matter.
     size_t i = 0, size = g->pos_lhs_ids ().size ();
     bool found = false;
     assert (!falsifies || !clashing);
@@ -4557,7 +4660,8 @@ void Closure::rewrite_and_gate (Gate *g, int dst, int src, LRAT_ID id1,
     const int orig_clashing =
         clashing == -dst ? -src : (clashing == dst ? src : clashing);
     int keep_clashing = clashing;
-    LOG ("keeping chain for falsifies: %d aka %d and clashing: %d aka %d",
+    LOG ("keeping chain for falsifies: %d aka %d and clashing: %d aka "
+         "%d",
          falsifies, orig_falsifies, clashing, orig_clashing);
     // We do not need all the clauses. Therefore, we keep only the
     // ones required by clashing.
@@ -4620,7 +4724,7 @@ void Closure::rewrite_and_gate (Gate *g, int dst, int src, LRAT_ID id1,
            g->degenerated_gate == Special_Gate::DEGENERATED_AND_LHS_FALSE));
   //  check_and_gate_implied (g);
   update_and_gate (g, git, src, dst, id1, id2, falsifies, clashing);
-  ++internal->stats.congruence.rewritten_ands;
+  ++internal->stats.congruence_rw_ands;
 }
 
 bool Closure::rewrite_gate (Gate *g, int dst, int src, LRAT_ID id1,
@@ -4655,7 +4759,7 @@ bool Closure::rewrite_gates (int dst, int src, LRAT_ID id1, LRAT_ID id2) {
   goccs (src).clear ();
 
 #ifndef NDEBUG
-  for (const auto &occs : gtab) {
+  for (const auto &occs : gatetab) {
     for (auto g : occs) {
       assert (g);
       assert (g->garbage || !gate_contains (g, src));
@@ -4741,13 +4845,16 @@ void Closure::rewrite_xor_gate (Gate *g, int dst, int src) {
   assert (internal->clause.size () <= 1);
   update_xor_gate (g, git);
 
+  if (dst_count > 1)
+    delete_proof_chain ();
+
   if (!g->garbage && !internal->unsat && original_dst_negated &&
       dst_count == 1) {
     connect_goccs (g, dst);
   }
 
   check_xor_gate_implied (g);
-  ++internal->stats.congruence.rewritten_xors;
+  ++internal->stats.congruence_rw_xors;
 }
 
 void Closure::simplify_xor_gate (Gate *g) {
@@ -4786,8 +4893,8 @@ void Closure::simplify_xor_gate (Gate *g) {
   update_xor_gate (g, git);
   LOG (g, "simplified");
   check_xor_gate_implied (g);
-  internal->stats.congruence.simplified++;
-  internal->stats.congruence.simplified_xors++;
+  internal->stats.congruence_simplified++;
+  internal->stats.congruence_simp_xors++;
 }
 
 /*------------------------------------------------------------------------*/
@@ -4810,8 +4917,8 @@ bool Closure::propagate_unit (int lit) {
 }
 
 bool Closure::propagate_units () {
-  // units are added during propagation, so reloading instead of storing the
-  // size
+  // units are added during propagation, so reloading instead of storing
+  // the size
   while (units != internal->trail.size ()) {
     LOG ("propagating %d over gates", internal->trail[units]);
     if (!propagate_unit (internal->trail[units++])) {
@@ -4821,8 +4928,9 @@ bool Closure::propagate_units () {
   return true;
 }
 
-// The replacement has to be done eagerly, not lazily to make sure that the
-// gates are in normalized form. Otherwise, some merges might be missed.
+// The replacement has to be done eagerly, not lazily to make sure that
+// the gates are in normalized form. Otherwise, some merges might be
+// missed.
 bool Closure::propagate_equivalence (int lit) {
   if (internal->val (lit))
     return true;
@@ -4883,7 +4991,7 @@ bool Closure::propagate_binary_clauses_in_and_gates () {
       lrat_chain.push_back (c->id);
     }
     learn_congruence_unit (-h->lhs);
-    ++internal->stats.congruence.congruent_dummy_ands;
+    ++internal->stats.congruence_dummy_ands;
     found_new_unit = true;
   }
   rhs.clear ();
@@ -4891,7 +4999,9 @@ bool Closure::propagate_binary_clauses_in_and_gates () {
 }
 
 size_t Closure::propagate_units_and_equivalences () {
-  START (congruencemerge);
+  if (internal->terminated_asynchronously ())
+    return 0;
+  PROFILE_SCOPE (congruencemerge);
   size_t propagated = 0;
   LOG ("propagating at least %zd units", schedule.size ());
   assert (lrat_chain.empty ());
@@ -4900,6 +5010,9 @@ size_t Closure::propagate_units_and_equivalences () {
   do {
     found_new_unit = false;
     while (propagate_units () && !schedule.empty ()) {
+      if (internal->terminated_asynchronously ()) {
+        return 0;
+      }
       assert (!internal->unsat);
       assert (lrat_chain.empty ());
       ++propagated;
@@ -4924,7 +5037,7 @@ size_t Closure::propagate_units_and_equivalences () {
 
 #ifndef NDEBUG
   if (!internal->unsat) {
-    for (const auto &occs : gtab) {
+    for (const auto &occs : gatetab) {
       for (auto g : occs) {
         if (g->garbage)
           continue;
@@ -4939,7 +5052,6 @@ size_t Closure::propagate_units_and_equivalences () {
     }
   }
 #endif
-  STOP (congruencemerge);
   return propagated;
 }
 
@@ -4970,17 +5082,16 @@ void Closure::reset_closure () {
   }
   table.clear ();
 
-  for (auto &occ : gtab) {
+  for (auto &occ : gatetab) {
     occ.clear ();
   }
-  gtab.clear ();
+  gatetab.clear ();
 
   for (auto gate : garbage)
     Gate::delete_gate (gate);
   garbage.clear ();
 
-  if (internal->lrat) {
-    assert (internal->proof);
+  if (internal->lrat || internal->proof) {
     for (auto c : extra_clauses) {
       assert (!c->garbage);
       internal->proof->delete_clause (c);
@@ -4999,13 +5110,12 @@ void Closure::reset_extraction () {
     return;
   }
 
-  new_unwatched_binary_clauses.clear ();
   internal->clear_watches ();
   internal->connect_watches ();
 }
 
 void Closure::forward_subsume_matching_clauses () {
-  START (congruencematching);
+  PROFILE_SCOPE (congruencematching);
   reset_closure ();
   std::vector<signed char> matchable;
   matchable.resize (internal->max_var + 1);
@@ -5103,7 +5213,7 @@ void Closure::forward_subsume_matching_clauses () {
   VERBOSE (3,
            "[congruence-%" PRId64 "] considering %zu "
            "matchable subsumption candidates out of %zu %.0f%%",
-           internal->stats.congruence.rounds, candidates.size (), potential,
+           internal->stats.congruence_rounds, candidates.size (), potential,
            percent (candidates.size (), potential));
 
   rsort (begin (candidates), end (candidates), smaller_clause_size_rank ());
@@ -5122,15 +5232,14 @@ void Closure::forward_subsume_matching_clauses () {
   VERBOSE (3,
            "[congruence-%" PRId64 "] subsumed %zu "
            "clauses out of %zu tried %.0f%% clauses",
-           internal->stats.congruence.rounds, subsumed, tried,
+           internal->stats.congruence_rounds, subsumed, tried,
            percent (subsumed, tried));
-  STOP (congruencematching);
 }
 
 /*------------------------------------------------------------------------*/
-// Candidate clause 'subsumed' is subsumed by 'subsuming'.  We need to copy
-// the function because 'congruence' is too early to include the version
-// from subsume
+// Candidate clause 'subsumed' is subsumed by 'subsuming'.  We need to
+// copy the function because 'congruence' is too early to include the
+// version from subsume
 
 void Closure::subsume_clause (Clause *subsuming, Clause *subsumed) {
   //  assert (!subsuming->redundant);
@@ -5140,9 +5249,9 @@ void Closure::subsume_clause (Clause *subsuming, Clause *subsumed) {
   assert (subsuming->size <= subsumed->size);
   LOG (subsumed, "subsumed");
   if (subsumed->redundant)
-    stats.subred++;
+    stats.subsumed_redundant++;
   else
-    stats.subirr++;
+    stats.subsumed_irredundant++;
   if (subsumed->redundant || !subsuming->redundant) {
     internal->mark_garbage (subsumed);
     return;
@@ -5152,14 +5261,14 @@ void Closure::subsume_clause (Clause *subsuming, Clause *subsumed) {
   if (internal->proof)
     internal->proof->strengthen (subsuming->id);
   internal->mark_garbage (subsumed);
-  stats.current.irredundant++;
-  stats.added.irredundant++;
-  stats.irrlits += subsuming->size;
-  assert (stats.current.redundant > 0);
-  stats.current.redundant--;
-  assert (stats.added.redundant > 0);
-  stats.added.redundant--;
-  // ... and keep 'stats.added.total'.
+  stats.clauses_now_irr++;
+  stats.clauses_irredundant++;
+  stats.irredundant_literals += subsuming->size;
+  assert (stats.clauses_now_red > 0);
+  stats.clauses_now_red--;
+  assert (stats.clauses_redundant > 0);
+  stats.clauses_redundant--;
+  // ... and keep 'stats.clauses'.
   internal->update_last_irredundant (subsuming);
 }
 
@@ -5225,7 +5334,7 @@ FOUND_SUBSUMING:
     LOG (subsumed, "subsumed");
     LOG (subsuming, "subsuming");
     subsume_clause (subsuming, subsumed);
-    ++internal->stats.congruence.subsumed;
+    ++internal->stats.congruence_subsumed;
     return true;
   } else {
     internal->occs (least_occuring_lit).push_back (subsumed);
@@ -5295,8 +5404,8 @@ bool Closure::rewrite_ite_gate_else_to_not_then (Gate *g, int cond,
                                                  int then_lit, int lhs) {
   bool garbage = false;
   int not_lhs = -lhs;
-  // not possible since this would be an earlier missed simplificated on the
-  // ITE gate
+  // not possible since this would be an earlier missed simplificated on
+  // the ITE gate
   assert (not_lhs != then_lit);
   const bool allow_empty_lrat_clause =
       g->degenerated_gate != Special_Gate::NORMAL;
@@ -5370,8 +5479,9 @@ bool Closure::rewrite_ite_gate_to_xor (Gate *g) {
     LOG (g, "special XOR:");
     const int unit = rhs[0] ^ -repr ^ rhs[1];
     if (internal->lrat) {
-      // if the gate is degenerated, then we then/else clauses might already
-      // have been been deleted, requiring to allow for tautologies.
+      // if the gate is degenerated, then we then/else clauses might
+      // already have been been deleted, requiring to allow for
+      // tautologies.
       rewrite_clauses_and_clean (g->pos_lhs_ids (), repr, false, true);
       assert (g->pos_lhs_ids ().size () == 2);
       lrat_chain.push_back (g->pos_lhs_ids ()[0].clause->id);
@@ -5392,8 +5502,9 @@ bool Closure::rewrite_ite_gate_to_xor (Gate *g) {
     LOG (g, "special XOR:");
     const int unit = -(rhs[0] ^ repr ^ rhs[1]);
     if (internal->lrat) {
-      // if the gate is degenerated, then we then/else clauses might already
-      // have been been deleted, requiring to allow for tautologies.
+      // if the gate is degenerated, then we then/else clauses might
+      // already have been been deleted, requiring to allow for
+      // tautologies.
       rewrite_clauses_and_clean (g->pos_lhs_ids (), repr, false, true);
       assert (g->pos_lhs_ids ().size () == 2);
       lrat_chain.push_back (g->pos_lhs_ids ()[0].clause->id);
@@ -5478,11 +5589,11 @@ bool Closure::rewrite_ite_gate_to_xor (Gate *g) {
 
 // Transforms an ITE gate to an AND gate
 //
-// In essence the transformation is simple for LRAT: two long clause need to
-// be resolved to get a binary and one long clause stays the long ternary
-// clause for the resulting gate.  There are two things to be careful: we
-// have to rewrite the LHS too, because if it appears on the RHS too, it
-// will not get rewritten and the proof will not work.
+// In essence the transformation is simple for LRAT: two long clause
+// need to be resolved to get a binary and one long clause stays the
+// long ternary clause for the resulting gate.  There are two things to
+// be careful: we have to rewrite the LHS too, because if it appears on
+// the RHS too, it will not get rewritten and the proof will not work.
 bool Closure::rewrite_ite_gate_to_and (
     Gate *g, int src, int dst, size_t idx1, size_t idx2,
     int cond_lit_to_learn_if_degenerated) {
@@ -5510,7 +5621,8 @@ bool Closure::rewrite_ite_gate_to_and (
     // through rewriting. So simulating it here, even if it very rarely
     // happens.
 
-    // if v < 0, then propagation would have found a conflict over the gate.
+    // if v < 0, then propagation would have found a conflict over the
+    // gate.
     assert (v >= 0);
     if (v > 0) {
       const int other = g->rhs[1];
@@ -5553,8 +5665,8 @@ bool Closure::rewrite_ite_gate_to_and (
     if (g->rhs[1] == -g->lhs) {
       if (internal->lrat) {
         // Initially we had the reconstruction for the assert below.
-        // However, this case is only possible if we have missed an ITE to
-        // AND gate conversion.
+        // However, this case is only possible if we have missed an ITE
+        // to AND gate conversion.
         assert (g->rhs[0] != -g->lhs);
         // -1 := ITE -4 1 -1 we need 3
         // -2 := ITE 1 2 2 we need 2
@@ -5751,8 +5863,8 @@ bool Closure::produce_ite_merge_lhs_then_else_reasons (Gate *g,
         // c LOG 0 clause[50] 4 -3
         // c LOG 0 clause[44] 5 3
         // c LOG 0 clause[2] -3 -4 -5
-        // the first two are rewriting, but they are not ordered properly
-        // and we need the '5' clause to come after
+        // the first two are rewriting, but they are not ordered
+        // properly and we need the '5' clause to come after
         produce_lrat_chain_for_rewriting (g->pos_lhs_ids ()[2].clause,
                                           Rewrite (), lrat_chain);
         LRAT_ID id_unit = simplify_and_add_to_proof_chain (unsimplified);
@@ -5835,8 +5947,8 @@ bool Closure::produce_ite_merge_lhs_then_else_reasons (Gate *g,
       }
       if (merge_literals (g->lhs, lit_to_merge, reasons_implication,
                           reasons_back)) {
-        ++internal->stats.congruence.unaries;
-        ++internal->stats.congruence.unary_ites;
+        ++internal->stats.congruence_unary;
+        ++internal->stats.congruence_unary_ite;
       }
       delete_proof_chain ();
       return true;
@@ -5875,8 +5987,8 @@ bool Closure::produce_ite_merge_lhs_then_else_reasons (Gate *g,
           unit == -g->rhs[0]);
   learn_congruence_unit (unit);
 
-  // cannot happen because the ITE gate would have already been transformed
-  // to an AND gate before.
+  // cannot happen because the ITE gate would have already been
+  // transformed to an AND gate before.
   assert (repr_lhs != repr_lit_to_merge);
   // already merged: only unit is important
   if (internal->unsat) {
@@ -5897,8 +6009,8 @@ bool Closure::produce_ite_merge_lhs_then_else_reasons (Gate *g,
 
   if (merge_literals (g->lhs, lit_to_merge, reasons_implication,
                       reasons_back)) {
-    ++internal->stats.congruence.unaries;
-    ++internal->stats.congruence.unary_ites;
+    ++internal->stats.congruence_unary;
+    ++internal->stats.congruence_unary_ite;
   }
   return true;
 }
@@ -5996,13 +6108,14 @@ bool Closure::rewrite_ite_gate_to_xor_or_and (Gate *g, Gate_Type new_tag,
       Gate *h;
       if (new_tag == Gate_Type::And_Gate) {
         check_and_gate_implied (g);
-        h = find_and_lits (begin (*g), end (*g));
+        h = find_and_lits (begin (*g), end (*g), g);
       } else {
         assert (new_tag == Gate_Type::XOr_Gate);
         check_xor_gate_implied (g);
-        h = find_xor_gate (g);
+        h = find_xor_gate (g, g);
       }
       if (h) {
+        assert (!h->garbage);
         garbage = true;
         if (new_tag == Gate_Type::XOr_Gate) {
           std::vector<LRAT_ID> reasons_implication, reasons_back;
@@ -6013,7 +6126,7 @@ bool Closure::rewrite_ite_gate_to_xor_or_and (Gate *g, Gate_Type new_tag,
               h->lhs, reasons_implication, reasons_back);
           if (merge_literals (g->lhs, h->lhs, reasons_implication,
                               reasons_back))
-            ++internal->stats.congruence.xors;
+            ++internal->stats.congruence_xors;
         } else {
           add_ite_turned_and_binary_clauses (g);
           assert (internal->val (g->rhs[0]) >= 0);
@@ -6026,7 +6139,7 @@ bool Closure::rewrite_ite_gate_to_xor_or_and (Gate *g, Gate_Type new_tag,
                                         reasons_back, false);
           if (merge_literals (g, h, g->lhs, h->lhs, reasons_implication,
                               reasons_back))
-            ++internal->stats.congruence.ands;
+            ++internal->stats.congruence_ands;
         }
         delete_proof_chain ();
       } else {
@@ -6176,8 +6289,8 @@ void Closure::rewrite_ite_gate (Gate *g, int dst, int src) {
             g, src, dst, reasons_implication, reasons_back);
       if (merge_literals (g->lhs, else_lit, reasons_implication,
                           reasons_back)) {
-        ++internal->stats.congruence.unaries;
-        ++internal->stats.congruence.unary_ites;
+        ++internal->stats.congruence_unary;
+        ++internal->stats.congruence_unary_ite;
       }
       delete_proof_chain ();
       garbage = true;
@@ -6251,8 +6364,8 @@ void Closure::rewrite_ite_gate (Gate *g, int dst, int src) {
             g, src, dst, reasons_implication, reasons_back);
       if (merge_literals (g->lhs, then_lit, reasons_implication,
                           reasons_back)) {
-        ++internal->stats.congruence.unaries;
-        ++internal->stats.congruence.unary_ites;
+        ++internal->stats.congruence_unary;
+        ++internal->stats.congruence_unary_ite;
       }
       garbage = true;
     } else if (not_dst == then_lit) {
@@ -6260,8 +6373,8 @@ void Closure::rewrite_ite_gate (Gate *g, int dst, int src) {
       // cond & then_lit | !cond & !then_lit
       // !(cond ^ then_lit)
       //
-      // For the clause 11 = 11 ? 9 : 8, we have empty clauses. The flag is
-      // only useful for debugging
+      // For the clause 11 = 11 ? 9 : 8, we have empty clauses. The flag
+      // is only useful for debugging
       //
       // In various cases like x = x ? t : e with e -> -t, we can assign
       // literals.
@@ -6316,8 +6429,10 @@ void Closure::rewrite_ite_gate (Gate *g, int dst, int src) {
         if (g->lhs != normalized_lhs)
           normalized_lhs = find_eager_representative (normalized_lhs);
         if (merge_literals (g, h, normalized_lhs, h->lhs, extra_reasons_lit,
-                            extra_reasons_ulit))
-          ++internal->stats.congruence.ites;
+                            extra_reasons_ulit)) {
+          assert (garbage);
+          ++internal->stats.congruence_ites;
+        }
         delete_proof_chain ();
         assert (internal->unsat || chain.empty ());
       } else {
@@ -6338,7 +6453,7 @@ void Closure::rewrite_ite_gate (Gate *g, int dst, int src) {
     mark_garbage (g);
 
   assert (chain.empty ());
-  ++internal->stats.congruence.rewritten_ites;
+  ++internal->stats.congruence_rw_ites;
 }
 
 void Closure::simplify_ite_gate_produce_unit_lrat (Gate *g, int lit,
@@ -6372,7 +6487,8 @@ void Closure::simplify_ite_gate_produce_unit_lrat (Gate *g, int lit,
     return;
   }
   if (g->lhs == g->rhs[0]) {
-    LOG ("special case of LHS=cond where only one clause in LRAT is needed "
+    LOG ("special case of LHS=cond where only one clause in LRAT is "
+         "needed "
          "is needed");
     size_t idx = (internal->val (g->rhs[1]) > 0 ? idx2 : idx1);
     c = rewrite_clause (g->pos_lhs_ids ()[idx].clause, g->lhs, false,
@@ -6490,8 +6606,8 @@ bool Closure::simplify_ite_gate_to_and (Gate *g, size_t idx1, size_t idx2,
     assert (find_eager_representative (g->lhs) == g->rhs[0] ||
             find_eager_representative (g->lhs) == g->rhs[1]);
     Clause *d = g->pos_lhs_ids ()[new_idx1].clause;
-    // TODO there should be a better way than dereferencing the clause even
-    // if it is cheap as we have just written the proof out
+    // TODO there should be a better way than dereferencing the clause
+    // even if it is cheap as we have just written the proof out
     assert (-g->lhs == d->literals[0] || -g->lhs == d->literals[1]);
     int lit = d->literals[0] ^ d->literals[1] ^ -g->lhs;
     LOG ("%d -> %d", g->lhs, find_eager_representative (g->lhs));
@@ -6666,8 +6782,8 @@ void Closure::simplify_ite_gate (Gate *g) {
                                        0, 1);
     }
     if (merge_literals (lhs, then_lit, reasons_lrat, reasons_back_lrat)) {
-      ++internal->stats.congruence.unary_ites;
-      ++internal->stats.congruence.unaries;
+      ++internal->stats.congruence_unary_ite;
+      ++internal->stats.congruence_unary;
     }
   } else if (v_cond < 0) {
     if (internal->lrat) {
@@ -6675,8 +6791,8 @@ void Closure::simplify_ite_gate (Gate *g) {
                                        2, 3);
     }
     if (merge_literals (lhs, else_lit, reasons_lrat, reasons_back_lrat)) {
-      ++internal->stats.congruence.unary_ites;
-      ++internal->stats.congruence.unaries;
+      ++internal->stats.congruence_unary_ite;
+      ++internal->stats.congruence_unary;
     }
   } else {
     LOG ("then %d: %d; else %d: %d", then_lit, v_then, else_lit, v_else);
@@ -6689,28 +6805,28 @@ void Closure::simplify_ite_gate (Gate *g) {
       simplify_ite_gate_produce_unit_lrat (g, -lhs, 0, 2);
       learn_congruence_unit (-lhs);
     } else if (v_then > 0 && v_else < 0) {
-      // if the gate is a = a ? true : false, there is nothing to do and the
-      // lrat generation fails
+      // if the gate is a = a ? true : false, there is nothing to do and
+      // the lrat generation fails
       if (internal->lrat && find_eager_representative (lhs) !=
                                 find_eager_representative (cond)) {
         simplify_ite_gate_then_else_set (g, extra_reasons,
                                          extra_reasons_back, 1, 2);
       }
       if (merge_literals (lhs, cond, extra_reasons, extra_reasons_back)) {
-        ++internal->stats.congruence.unary_ites;
-        ++internal->stats.congruence.unaries;
+        ++internal->stats.congruence_unary_ite;
+        ++internal->stats.congruence_unary;
       }
     } else if (v_then < 0 && v_else > 0) {
-      // if the gate is a = -a ? false : true, there is nothing to do and
-      // the lrat generation fails
+      // if the gate is a = -a ? false : true, there is nothing to do
+      // and the lrat generation fails
       if (internal->lrat && find_eager_representative (lhs) !=
                                 find_eager_representative (-cond)) {
         simplify_ite_gate_then_else_set (g, extra_reasons,
                                          extra_reasons_back, 0, 3);
       }
       if (merge_literals (lhs, -cond, extra_reasons_back, extra_reasons)) {
-        ++internal->stats.congruence.unary_ites;
-        ++internal->stats.congruence.unaries;
+        ++internal->stats.congruence_unary_ite;
+        ++internal->stats.congruence_unary;
       }
     } else {
       assert (!!v_then + !!v_else == 1);
@@ -6748,7 +6864,8 @@ void Closure::simplify_ite_gate (Gate *g) {
       assert (is_sorted (begin (*g), end (*g),
                          sort_literals_by_var_smaller (internal)));
       check_and_gate_implied (g);
-      Gate *h = find_and_lits (begin (*g), end (*g));
+      // g is already an AND gate, so we have to exclude it
+      Gate *h = find_and_lits (begin (*g), end (*g), g);
       if (h) {
         assert (garbage);
         std::vector<LRAT_ID> reasons_lrat, reasons_lrat_back;
@@ -6758,7 +6875,8 @@ void Closure::simplify_ite_gate (Gate *g) {
         }
         if (merge_literals (g, h, g->lhs, h->lhs, reasons_lrat,
                             reasons_lrat_back)) {
-          ++internal->stats.congruence.ites;
+          assert (garbage);
+          ++internal->stats.congruence_ites;
         }
       } else {
         remove_gate (git);
@@ -6782,8 +6900,8 @@ void Closure::simplify_ite_gate (Gate *g) {
   }
   if (garbage && !internal->unsat)
     mark_garbage (g);
-  ++internal->stats.congruence.simplified;
-  ++internal->stats.congruence.simplified_ites;
+  ++internal->stats.congruence_simplified;
+  ++internal->stats.congruence_simp_ites;
 }
 
 void Closure::add_ite_matching_proof_chain (
@@ -6912,8 +7030,8 @@ void Closure::add_ite_matching_proof_chain (
       h_neg_else_id = h_neg_else_clause->id;
   }
 
-  // covering the `if(...) lrat_chain.push_back (...)` below is very hard,
-  // but they do happen (we managed to cover some of them)
+  // covering the `if(...) lrat_chain.push_back (...)` below is very
+  // hard, but they do happen (we managed to cover some of them)
   if (degenerated_g_cond) {
     LOG ("special case: cond = lhs, g degenerated");
     unsimplified.push_back (-lhs1);
@@ -6964,7 +7082,6 @@ void Closure::add_ite_matching_proof_chain (
     LRAT_ID id2 = 0;
     if (internal->lrat) {
       lrat_chain.push_back (h_neg_else_id);
-      COVER (!g_else_id);
       if (g_else_id)
         lrat_chain.push_back (g_else_id);
     }
@@ -7019,7 +7136,6 @@ void Closure::add_ite_matching_proof_chain (
     if (internal->lrat) {
       assert (h_neg_then_id);
       lrat_chain.push_back (h_neg_then_id);
-      COVER (!g_then_id);
       if (g_then_id)
         lrat_chain.push_back (g_then_id);
     }
@@ -7146,7 +7262,7 @@ Gate *Closure::new_ite_gate (int lhs, int cond, int then_lit, int else_lit,
           clauses, reasons_implication, reasons_back);
     }
     if (merge_literals (lhs, then_lit, reasons_implication, reasons_back))
-      ++internal->stats.congruence.trivial_ite;
+      ++internal->stats.congruence_trite;
     return 0;
   }
 
@@ -7159,6 +7275,7 @@ Gate *Closure::new_ite_gate (int lhs, int cond, int then_lit, int else_lit,
 
   bool negate_lhs = false;
   Gate *g = Gate::new_gate (rhs, internal->lrat);
+  DeferDeleteFunc<Gate> delete_g (g, &Gate::delete_gate);
   g->lhs = lhs;
   g->tag = Gate_Type::ITE_Gate;
   if (internal->lrat)
@@ -7184,10 +7301,11 @@ Gate *Closure::new_ite_gate (int lhs, int cond, int then_lit, int else_lit,
                                   extra_reasons_ulit);
     if (merge_literals (h, g, h->lhs, g->lhs, extra_reasons_lit,
                         extra_reasons_ulit)) {
-      ++internal->stats.congruence.ites;
+      ++internal->stats.congruence_ites;
       LOG ("found merged literals");
     }
     delete_proof_chain ();
+    delete_g.release ();
     Gate::delete_gate (g);
     return h;
   } else {
@@ -7195,7 +7313,8 @@ Gate *Closure::new_ite_gate (int lhs, int cond, int then_lit, int else_lit,
     // sort (begin (g->rhs), end (g->rhs));
     g->indexed = true;
     table.insert (g);
-    ++internal->stats.congruence.gates;
+    delete_g.release ();
+    ++internal->stats.congruence_gates;
 #ifdef LOGGING
     g->id = fresh_id++;
 #endif
@@ -7207,7 +7326,7 @@ Gate *Closure::new_ite_gate (int lhs, int cond, int then_lit, int else_lit,
     }
   }
   check_ite_lrat_reasons (g);
-  ++internal->stats.congruence.ite_gates;
+  ++internal->stats.congruence_gates_ite;
   return g;
 }
 
@@ -7302,14 +7421,16 @@ void Closure::init_ite_gate_extraction (
            "counted %zu ternary ITE gates"
            "(%.0f%% of %" PRIu64 " irredundant clauses)",
            ternary.size (),
-           percent (ternary.size (), internal->stats.current.irredundant),
-           internal->stats.current.irredundant);
+           percent (ternary.size (), internal->stats.clauses_now_irr),
+           internal->stats.clauses_now_irr);
 #ifndef QUIET
   size_t connected = 0;
 #endif
   for (auto c : ternary) {
     assert (!c->garbage);
     assert (!c->redundant);
+    if (internal->terminated_asynchronously ())
+      break;
     unsigned positive = 0, negative = 0, twice = 0;
     for (auto lit : *c) {
       if (internal->val (lit))
@@ -7341,9 +7462,8 @@ void Closure::init_ite_gate_extraction (
 
   ternary.clear ();
 
-  VERBOSE (
-      4, "connected %zu large clauses %.0f%%", candidates.size (),
-      percent (candidates.size (), internal->stats.current.irredundant));
+  VERBOSE (4, "connected %zu large clauses %.0f%%", candidates.size (),
+           percent (candidates.size (), internal->stats.clauses_now_irr));
 
 #ifndef QUIET
   size_t size_candidates = candidates.size ();
@@ -7356,11 +7476,11 @@ void Closure::init_ite_gate_extraction (
 }
 
 void Closure::reset_ite_gate_extraction () {
-  condbin[0].clear ();
-  condbin[1].clear ();
-  condeq[0].clear ();
-  condeq[1].clear ();
-  glargecounts.clear ();
+  erase_vector (condbin[0]);
+  erase_vector (condbin[1]);
+  erase_vector (condeq[0]);
+  erase_vector (condeq[1]);
+  erase_vector (glargecounts);
   internal->clear_occs ();
 }
 
@@ -7694,8 +7814,8 @@ void Closure::merge_condeq (int cond, lit_equivalences &condeq,
       const int else_lit = not_cond_pair.second;
       std::vector<LitClausePair> clauses;
       if (internal->lrat) {
-        // The then/else literal is the second of the pair, hence the swap
-        // of the reasons
+        // The then/else literal is the second of the pair, hence the
+        // swap of the reasons
         assert (p.first_clause && p.second_clause);
         assert (not_cond_pair.first_clause && not_cond_pair.second_clause);
         LOG (p.second_clause, "pairing %d", then_lit);
@@ -7740,8 +7860,8 @@ void Closure::extract_ite_gates_of_variable (int idx) {
   const int lit = idx;
   const int not_lit = -idx;
 
-  auto lit_watches = internal->occs (lit);
-  auto not_lit_watches = internal->occs (not_lit);
+  const auto &lit_watches = internal->occs (lit);
+  const auto &not_lit_watches = internal->occs (not_lit);
   const size_t size_lit_watches = lit_watches.size ();
   const size_t size_not_lit_watches = not_lit_watches.size ();
   if (size_lit_watches <= size_not_lit_watches) {
@@ -7757,39 +7877,41 @@ void Closure::extract_ite_gates () {
   assert (!full_watching);
   if (!internal->opts.congruenceite)
     return;
-  START (extractites);
+  if (internal->terminated_asynchronously ())
+    return;
+  PROFILE_SCOPE (extractites);
   std::vector<ClauseSize> candidates;
-#ifndef QUIET
-  const int64_t gates_before = internal->stats.congruence.ite_gates;
+#if !defined(QUIET) && !defined(NMETRICS)
+  const int64_t gates_before =
+      (int64_t) internal->stats.congruence_gates_ite;
 #endif
   init_ite_gate_extraction (candidates);
 
   for (auto idx : internal->vars) {
     if (internal->flags (idx).active ()) {
       extract_ite_gates_of_variable (idx);
-      if (internal->unsat)
+      if (internal->unsat || internal->terminated_asynchronously ())
         break;
     }
   }
   // Kissat has an alternative version MERGE_CONDITIONAL_EQUIVALENCES
+#if !defined(QUIET) && !defined(NMETRICS)
   VERBOSE (2, "[congruence-%" PRId64 "] found %" PRId64 " ITE clauses",
-           internal->stats.congruence.rounds,
-           internal->stats.congruence.ite_gates - gates_before);
+           internal->stats.congruence_rounds,
+           internal->stats.congruence_gates_ite - gates_before);
+#endif
   reset_ite_gate_extraction ();
-  STOP (extractites);
 }
 
 /*------------------------------------------------------------------------*/
 void Closure::extract_gates () {
-  START (extract);
+  PROFILE_SCOPE (extract);
   extract_and_gates ();
   assert (internal->unsat || lrat_chain.empty ());
   assert (internal->unsat || chain.empty ());
   if (internal->unsat || internal->terminated_asynchronously ()) {
-    STOP (extract);
     return;
   }
-
   if (internal->lrat) { // save some memory
     mu2_ids.clear ();
     shrink_vector (mu2_ids);
@@ -7799,22 +7921,21 @@ void Closure::extract_gates () {
     assert (mu2_ids.empty ());
     assert (mu4_ids.empty ());
   }
-
   extract_xor_gates ();
   assert (internal->unsat || lrat_chain.empty ());
   assert (internal->unsat || chain.empty ());
 
   if (internal->unsat || internal->terminated_asynchronously ()) {
-    STOP (extract);
     return;
   }
   extract_ite_gates ();
-  STOP (extract);
 }
 
 /*------------------------------------------------------------------------*/
 // top level function to extract gate
 bool Internal::extract_gates (bool remove_units_before_run) {
+  if (terminated_asynchronously ())
+    return false;
   if (unsat)
     return false;
   if (!opts.congruence)
@@ -7838,88 +7959,99 @@ bool Internal::extract_gates (bool remove_units_before_run) {
       mark_satisfied_clauses_as_garbage (); // breaks watch lists
       connect_watches ();
     }
+
+#ifdef NOPTIONS
+    assert (opts.deduplicate);
+    mark_duplicated_binary_clauses_as_garbage ();
+#else
     const bool dedup = opts.deduplicate;
     opts.deduplicate = true;
     mark_duplicated_binary_clauses_as_garbage ();
     opts.deduplicate = dedup;
+#endif
   } else if (remove_units_before_run) {
     // to remove false literals from clauses
     // It makes the technique stronger as long clauses
     // can become binary / ternary
 
-    // In the SC2024 there are benchmarks where 16% of variables are units
-    // at the beginning, so we remove units during preprocessing. Later GC
-    // and other techniques are doing it anyway, so we try to avoid going
-    // over all clauses once more.
+    // In the SC2024 there are benchmarks where 16% of variables are
+    // units at the beginning, so we remove units during preprocessing.
+    // Later GC and other techniques are doing it anyway, so we try to
+    // avoid going over all clauses once more.
     mark_satisfied_clauses_as_garbage (); // breaks watch lists but we
                                           // unwatch anyway afterwards
     report ('.');
   }
-  ++stats.congruence.rounds;
+  ++stats.congruence_rounds;
   clear_watches ();
   //  connect_binary_watches ();
 
-  START_SIMPLIFIER (congruence, CONGRUENCE);
-  Closure closure (this);
+  MODE_SCOPE_SIMPLIFY (CONGRUENCE);
+  PROFILE_SCOPE_SIMPLIFY (congruence);
+  Closure *closure = new Closure (this);
+  DeferDeletePtr<Closure> delete_closure (closure);
 
-  closure.init_closure ();
-  assert (unsat || closure.chain.empty ());
+  closure->init_closure ();
+  assert (unsat || closure->chain.empty ());
   assert (unsat || lrat_chain.empty ());
   const int64_t inital_old_merged =
-      stats.congruence
-          .congruent; // the binary stuff is covered by other techniques
-  closure.extract_binaries ();
+      stats.congruent; // the binary stuff is covered by other techniques
+  closure->extract_binaries ();
   const int64_t old_merged =
-      stats.congruence
-          .congruent; // the binary stuff is covered by other techniques
-  assert (unsat || closure.chain.empty ());
+      stats.congruent; // the binary stuff is covered by other techniques
+  assert (unsat || closure->chain.empty ());
   assert (unsat || lrat_chain.empty ());
-  closure.extract_gates ();
-  assert (unsat || closure.chain.empty ());
+  closure->extract_gates ();
+  assert (unsat || closure->chain.empty ());
   assert (unsat || lrat_chain.empty ());
-  closure.reset_extraction ();
 
-  if (!unsat) {
-    closure.find_units ();
-    assert (unsat || closure.chain.empty ());
-    assert (unsat || lrat_chain.empty ());
-    if (!internal->unsat) {
-      closure.find_equivalences ();
-      assert (unsat || closure.chain.empty ());
-      assert (unsat || lrat_chain.empty ());
-
-      if (!unsat) {
-        const int propagated = closure.propagate_units_and_equivalences ();
-        assert (unsat || closure.chain.empty ());
-        if (!unsat && propagated)
-          closure.forward_subsume_matching_clauses ();
-      }
-    }
+  bool reconnect = true;
+  if (!internal->terminated_asynchronously ()) {
+    closure->reset_extraction (); // reconnect watches
+    reconnect = false;            // fresh watches
   }
 
-  closure.reset_closure ();
-  internal->clear_watches ();
-  internal->connect_watches ();
+  if (!unsat && !internal->terminated_asynchronously ()) {
+    closure->find_units ();
+    assert (unsat || closure->chain.empty ());
+    assert (unsat || lrat_chain.empty ());
+    if (!internal->unsat && !internal->terminated_asynchronously ()) {
+      closure->find_equivalences ();
+      assert (unsat || closure->chain.empty ());
+      assert (unsat || lrat_chain.empty ());
+
+      if (!unsat && !internal->terminated_asynchronously ()) {
+        const int propagated = closure->propagate_units_and_equivalences ();
+        assert (unsat || closure->chain.empty ());
+        if (!unsat && propagated && !internal->terminated_asynchronously ())
+          closure->forward_subsume_matching_clauses ();
+      }
+    }
+    reconnect = true;
+  }
+  delete_closure.free ();
+  if (reconnect) {
+    internal->clear_watches ();
+    internal->connect_watches ();
+  }
   if (!internal->unsat) {
     propagated2 = propagated = 0;
   }
-  assert (closure.new_unwatched_binary_clauses.empty ());
   internal->reset_occs ();
   internal->reset_noccs ();
   assert (!internal->occurring ());
   assert (lrat_chain.empty ());
 
-  const int64_t new_merged = stats.congruence.congruent;
+  const int64_t new_merged = stats.congruent;
 
-  PHASE ("congruence-phase", stats.congruence.rounds,
+  PHASE ("congruence-phase", stats.congruence_rounds,
          "merged %" PRId64 " literals", new_merged - old_merged);
-  if (!unsat && !internal->propagate ()) {
+  if (!internal->terminated_asynchronously () && !unsat &&
+      !internal->propagate ()) {
     learn_empty_clause ();
   }
 
-  STOP_SIMPLIFIER (congruence, CONGRUENCE);
-  report ('c',
-          !opts.reportall && !(stats.congruence.congruent - old_merged));
+  report ('c', !opts.reportall && !(stats.congruent - old_merged));
 #ifndef NDEBUG
   size_t watched = 0;
   for (auto v : vars) {

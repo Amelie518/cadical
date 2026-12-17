@@ -14,3 +14,5 @@ makefile
 .cachedata_logs/maxsatdata.wcnf
 *.wcnf
 wcnf
+.cache
+

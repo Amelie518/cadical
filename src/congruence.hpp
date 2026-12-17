@@ -10,21 +10,18 @@
 #include <queue>
 #include <string>
 #include <sys/types.h>
-#include <unordered_set>
 #include <vector>
 
 #include "clause.hpp"
-#include "inttypes.hpp"
 #include "hash.hpp"
 #include "util.hpp"
-#include "watch.hpp"
 
 namespace CaDiCaL {
 
 typedef int64_t LRAT_ID;
 
 // This implements the clausal congruence algorithm from Biere at
-// al. [SAT 2024]. Wer refer to the paper for details, but in
+// al. [SAT 2024]. We refer to the paper for details, but in
 // essence, the idea is to detect gate definitions in the set of
 // clauses.
 //
@@ -423,7 +420,6 @@ struct Gate {
     my_dummy_optional neg_lhs_id;
   } *lrat_reasons;
   int lhs;
-  size_t hash;
   Gate_Type tag;
   bool garbage : 1;
   bool indexed : 1;
@@ -478,7 +474,7 @@ struct Gate {
                          const_literal_iterator end, bool lrat);
 
   // deletion of a gate
-  static void delete_gate (Gate *g);
+  static void delete_gate (Gate *&g);
 
   literal_iterator begin () { return rhs; }
   literal_iterator end () { return rhs + size; }
@@ -518,6 +514,8 @@ typedef vector<Gate_Occurrence> Gate_Occurrences;
 // same way.
 struct GateEqualTo {
   bool operator() (const Gate *const lhs, const Gate *const rhs) const {
+    assert (!lhs->garbage);
+    assert (!rhs->garbage);
     if (lhs->tag != rhs->tag)
       return false;
     if (lhs->arity () != rhs->arity ())
@@ -528,6 +526,10 @@ struct GateEqualTo {
     }
     return true;
   }
+};
+
+struct GateIsGarbage {
+  bool operator() (const Gate *const lhs) const { return lhs->garbage; }
 };
 
 struct Hash {
@@ -551,13 +553,20 @@ struct Rewrite {
 
 /*------------------------------------------------------------------------*/
 // This is a more compact representation of binary clauses. Sadly we have to
-// include the IDs in the clause making it larger than necessary.
+// include the IDs in the clause making it larger than necessary. We also
+// need to include the clause pointer in order to be able to delete the
+// subsumed clause.
 struct CompactBinary {
   Clause *clause;
   LRAT_ID id;
   int lit1, lit2;
   CompactBinary (Clause *c, LRAT_ID i, int l1, int l2)
-      : clause (c), id (i), lit1 (l1), lit2 (l2) {}
+      : clause (c), id (i), lit1 (l1), lit2 (l2) {
+    assert (!c || c->size == 2);
+    assert (!c || c->literals[0] == lit1 || c->literals[1] == lit1);
+    assert (!c || c->literals[0] == lit2 || c->literals[1] == lit2);
+  }
+
   CompactBinary () : clause (nullptr), id (0), lit1 (0), lit2 (0) {}
 };
 
@@ -566,7 +575,7 @@ struct CompactBinary {
 struct Closure {
 
   Closure (Internal *i);
-  ~Closure () { Gate::delete_gate (dummy_search_gate); }
+  ~Closure ();
   Gate *dummy_search_gate = nullptr;
   int dummy_search_gate_capacity = 0;
 
@@ -576,7 +585,9 @@ struct Closure {
   std::vector<std::pair<size_t, size_t>> offsetsize;
   bool full_watching = false;
   std::array<uint64_t, 16> nonces; // for better hashing
-  typedef hash<Gate *, Hash, GateEqualTo, std::equal_to<Gate*>> GatesTable;
+  typedef hash<Gate *, Hash, GateIsGarbage, GateEqualTo,
+               std::equal_to<Gate *>>
+      GatesTable;
 
   vector<signed char> marks; // marking structure
   // remember the ids and the literal. 2 and 4 are
@@ -606,9 +617,7 @@ struct Closure {
   queue<int> schedule;
   vector<bool> scheduled;
 
-  std::vector<Clause *> new_unwatched_binary_clauses;
   // LRAT proofs
-  vector<int> resolvent_analyzed;
   mutable vector<LRAT_ID> lrat_chain; // storing LRAT chain
 
 #ifdef LOGGING
@@ -780,7 +789,7 @@ struct Closure {
       std::vector<LRAT_ID> &extra_reasons_lit,
       std::vector<LRAT_ID> &extra_reasons_ulit);
   // occs
-  Gate_Occurrences gtab;
+  Gate_Occurrences gatetab;
   Gate_Occurrence &goccs (int lit);
   void connect_goccs (Gate *g, int lit);
   vector<Gate *> garbage;
@@ -861,8 +870,8 @@ struct Closure {
   Gate *find_and_lits (literal_iterator begin, literal_iterator end,
                        Gate *except = nullptr);
 
-  Gate *find_xor_lits (const vector<int> &rhs);
-  Gate *find_xor_gate (const Gate *const);
+  Gate *find_xor_lits (const vector<int> &rhs, Gate *except = nullptr);
+  Gate *find_xor_gate (const Gate *const, Gate *except = nullptr);
 
   // not const to normalize negations, also fixes the order of the LRAT
   // chain

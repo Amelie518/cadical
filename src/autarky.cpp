@@ -57,8 +57,6 @@ inline unsigned Internal::autarky_propagate_clause (Clause *c, std::vector<signe
 }
 
 unsigned Internal::autarky_propagate_binary (Clause *c, std::vector<signed char> &autarky_val, std::vector<int> &work, int lit) {
-  assert (!c->redundant);
-  assert (!c->garbage);
   assert (!level);
   (void) c;
   if (val (lit) > 0)
@@ -84,7 +82,7 @@ unsigned Internal::autarky_propagate_unassigned (std::vector<signed char> &autar
     if (w.clause->redundant)
       continue;
     LOG (w.clause, "autarking working on clause");
-    if (w.binary()){
+    if (w.binary()) {
         unassigned += autarky_propagate_binary (w.clause, autarky_val, work, w.blit);
     }
     else
@@ -98,10 +96,10 @@ unsigned Internal::autarky_propagate_unassigned_binary (std::vector<signed char>
   assert (autarky_val[vlit (lit)] <= 0);
   const Watches &ws = watches (lit);
   for (auto &w : ws) {
-    if (w.clause->garbage)
-      continue;
-    if (w.clause->redundant)
-      continue;
+    // if (w.clause->garbage)
+    //   continue;
+    // if (w.clause->redundant)
+    //   continue;
     LOG (w.clause, "autarking working on clause");
     if (w.binary()){
         unassigned += autarky_propagate_binary (w.clause, autarky_val, work, w.blit);
@@ -124,8 +122,6 @@ unsigned Internal::autarky_propagate (std::vector<signed char> &autarky_val, std
 
 int Internal::determine_autarky (std::vector<signed char> &autarky_val, std::vector<int> &work) {
   unsigned assigned = 0;
-  clear_watches ();
-  connect_binary_watches ();
   const bool target = false && (opts.target > 1 || (stable && opts.target));
   // importing phases
   for (auto idx : vars) {
@@ -180,8 +176,6 @@ int Internal::determine_autarky (std::vector<signed char> &autarky_val, std::vec
     LOG ("preliminary autarky of size %d", assigned);
   } else {
     LOG ("empty autarky");
-    clear_watches();
-    connect_watches ();
     return false;
   }
 
@@ -226,13 +220,11 @@ int Internal::determine_autarky (std::vector<signed char> &autarky_val, std::vec
     LOG ("second stage autarky of size %d", assigned);
   }   else {
     LOG ("empty autarky");
-    clear_watches();
-    connect_watches ();
     return false;
   }
 
   // final pass. This requires a full-watched literal scheme.
-
+  clear_watches ();
   for (auto *c : clauses) {
     if (!assigned)
       break;
@@ -273,15 +265,13 @@ int Internal::determine_autarky (std::vector<signed char> &autarky_val, std::vec
   }
 #endif
 
-  clear_watches();
-
   if (assigned) {
     LOG ("found autarky of size %d", assigned);
   } else {
     LOG ("empty autarky");
-    connect_watches ();
   }
-
+  clear_watches ();
+  connect_watches ();
   return assigned;
 }
 
@@ -372,7 +362,9 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
   bool compact = opts.autarkynonincr;
   int16_t autarkyalgo = opts.autarkyalgo;
   bool algo_graph = (autarkyalgo == 3 || autarkyalgo == 4 || autarkyalgo == 5 || autarkyalgo == 6);
-  LOG (actual_autarky, "the autarky is ");
+  LOG (actual_autarky, "the autarky is");
+  assert (compact || !actual_autarky.empty ());
+  bool found_clause_to_remove = false;
   std::vector<std::unordered_set<int>> graph(max_var+1);
   std::vector<int> order_of_lit(max_var +1,0);
   std::unordered_map<int, std::vector<int>> order_to_witness_group;
@@ -632,7 +624,9 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
       MSG ("size of %d: %zu", p.first, p.second.size ());
     }
   }
-  if (!algo_graph) {
+  if (!algo_graph) {  assert (compact || !actual_autarky.empty ());
+  bool found_clause_to_remove = false;
+
     for (auto *c : clauses) {
       if (c->garbage)
         continue;
@@ -669,16 +663,19 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
       if (touched) {
         assert (!c->redundant);
         if (!compact) {
-          if (proof)
+          if (!found_clause_to_remove) {
+	  external->create_cube_stack (actual_autarky);
+	  found_clause_to_remove = true;
+          }
+        if (proof)
             proof->weaken_minus(c);
           assert(clause_root != -1);
-          std::vector<int> witness = actual_autarky;
-          if (autarkyalgo ==1)
+            if (autarkyalgo ==1)
             witness = partitions[clause_root];
           else if (autarkyalgo == 2)
             witness = selected_partitions[clause_root];
           stats.autarkies.saved += actual_autarky.size()- witness.size();
-          external->push_external_clause_and_witness_on_extension_stack(c, std::move (witness));
+          external->push_cube_clause(c);
         }
         LOG (c, "autarky removed satisfied clause");
         mark_garbage (c);
@@ -760,7 +757,31 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
   // If a literal does not appear anymore in the formula, it will be part of the autarky, but not appear in any partition.
   if (autarkyalgo == 2)
     assert(!selected_partitions.empty() || !removed);
+  if (found_clause_to_remove)
+    external->terminate_cube_stack ();
 
+  // the clause to ignore are marked garbage, but we need to delete
+  // binary clauses explicitely.
+  for (auto lit : lits) {
+    const signed char v = autarky_val[vlit (lit)];
+    if (v) {
+      watches (lit).clear ();
+      continue;
+    }
+    auto begin = watches (lit).begin ();
+    auto i = begin;
+    auto end = watches (lit).end ();
+    for (auto j = i; j < end;) {
+      assert (i <= j);
+      Watch w = (*i++ = *j++);
+      if (w.binary () && autarky_val[vlit (w.blit)]) {
+        --i;
+      }
+    }
+    if (i != end) {
+      watches (lit).resize (i - begin);
+    }
+  }
   MSG ("autarky applied");
   if (compact) {
     for (auto var : vars) {
@@ -770,7 +791,7 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
       assert (v == 1 || v == -1);
       int lit = v * var;
       // fake id!
-      external->push_external_clause_and_witness_on_extension_stack({lit}, {lit}, var);
+      external->push_external_clause_and_witness_on_extension ({externalize (lit)}, {externalize (lit)}, var);
     }
   }
   analyzed.clear ();
@@ -792,26 +813,24 @@ bool Internal::autarky (char c) {
      delay_autarky.bumpreasons.reduce_delay ();
      return false;
   }
-  START (autarky);
-  START (autarkydetermine);
+  PROFILE_SCOPE (autarky);
+  PROFILE_SCOPE (autarkydetermine);
 
   std::vector<signed char> autarky_val; autarky_val.resize (2*max_var + 2);
   std::vector<int> work;
 
-  ++stats.autarkies.tries;
+  ++stats.autarkies;
   int autarky_found = determine_autarky(autarky_val, work);
   if (!autarky_found){
     delay_autarky.bumpreasons.bump_delay ();
-    STOP (autarkydetermine);
-    STOP (autarky);
     return false;
   }
   delay_autarky.bumpreasons.reduce_delay ();
   std::vector<int> actual_autarky; actual_autarky.reserve (autarky_found);
   const bool full_aut = !opts.autarkynonincr;
 
-  STOP (autarkydetermine);
-  START (autarkyapply);
+  PROFILE_SCOPE_EARLY_EXIT (autarkydetermine);
+  PROFILE_SCOPE (autarkyapply);
   for (auto idx : vars) {
     if (!active (idx))
       continue;
@@ -838,13 +857,9 @@ bool Internal::autarky (char c) {
     assert (active (idx));
     mark_eliminated (idx);
   }
-  STOP (autarkyapply);
-  ++stats.autarkies.successful;
-  stats.autarkies.eliminated += autarky_found;
-  //mark_redundant_clauses_with_eliminated_variables_as_garbage ();
-  connect_watches();
+  ++stats.autarkies_successful;
+  stats.autarkies_eliminated += autarky_found;
   report (c);
-  STOP (autarky);
   return autarky_found;
 }
 

@@ -9,26 +9,175 @@ NUMBERVARS=$(./autarkieSizeAndAlgoPartitions $input)
 output=./wcnf/$(basename $input .cnf.xz)
 mkdir -p wcnf
 tmpfile=$(mktemp)
-false_found=false
-for ((k = 1; k < $NUMBERVARS; k++)); do
-    #echo "Testing k=$k"
-    ./encodeAutarkyDecomposition $input $output $k || exit 1
-    ~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat $output.wcnf > $tmpfile
-    result=$(./readWcnf $output.wcnf $tmpfile)
-    if [ $result = false ]; then
-        echo "false for k=$k"
-        echo "Maximum number of buckets: $((k - 1)) k-1"
-		false_found=true
-        break
-    elif [ $result = true ]; then
-        #echo "true for k=$k"
-        continue
-    else
-        echo "Unknown solver result for k=$k"
+solverUWR=~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat
+solver=~/Bachelorprojekt/solvers/Aperture/code/build/aperture_static
+trap 'rm -f "$tmpfile" "$output.wcnf"' EXIT
+# Fuehrt einen Solver-Aufruf aus und gibt das Ergebnis
+# von readWcnf zurueck: "o zahl" oder "b zahl".
+run_solver() {
+    local k=$1
+    local limit=$2
+
+    echo "Testing k=$k (timeout: ${limit}s)" >&2
+
+    ./encodeAutarkyDecomposition "$input" "$output" "$k" || return 1
+
+    # Timeout des einzelnen Solver-Aufrufs.
+    # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
+    timeout --signal=TERM --kill-after=5s "${limit}s" \
+        "$solver" "$output.wcnf" > "$tmpfile" || true
+    ./readWcnf $k "$tmpfile"
+}
+run_solverUWR() {
+    local k=$1
+    local limit=$2
+
+    echo "Testing k=$k (timeout: ${limit}s)" >&2
+
+    ./encodeAutarkyDecomposition "$input" "$output" "$k" || return 1
+
+    # Timeout des einzelnen Solver-Aufrufs.
+    # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
+    timeout --signal=TERM --kill-after=5s "${limit}s" \
+        "$solverUWR" "$output.wcnf" > "$tmpfile" || true
+    ./readWcnf $k "$tmpfile"
+}
+# saves best result
+best_o=-1
+best_b=-1
+# --------------------------------------------------
+# Phase 1: Start bei Autarky Size
+# --------------------------------------------------
+echo "Autarky size: $NUMBERVARS"
+result=$(run_solver "$NUMBERVARS" 30) || exit 1
+read -r type value <<< "$result"
+if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
+    echo "Unknown solver result: $result"
+    exit 1
+fi
+if [ "$type" = "o" ]; then
+    best_o=$value
+    if [ "$value" -lt "$NUMBERVARS" ] || [ "$value" -eq "$NUMBERVARS" ]; then
+        echo "o $best_o"
+        exit 0
+    fi
+fi
+if [ "$type" = "b" ]; then
+    best_b=$value
+    echo "Initial lower bound: $best_b"
+fi
+# --------------------------------------------------
+# Phase 2: Binary Search
+# --------------------------------------------------
+
+echo
+echo "Starting binary search (maximum 5000s)"
+search_start=$(date +%s)
+if [ "$best_o" -ge 0 ]; then
+    low=$((best_o + 1))
+else
+    low=$((best_b + 1))
+fi
+# Die Autarky Size wurde bereits getestet.
+high=$((NUMBERVARS - 1))
+while [ "$low" -le "$high" ]; do
+    elapsed=$(($(date +%s) - search_start))
+    remaining=$((5000 - elapsed))
+    # Gesamtzeit der binaeren Suche abgelaufen
+    if [ "$remaining" -le 0 ]; then
+        echo "Binary search time limit reached."
         break
     fi
+    # Einzelnes Solver-Timeout auf maximal 1000s begrenzen
+    limit=30
+    if [ "$remaining" -lt "$limit" ]; then
+        limit=$remaining
+    fi
+    k=$((low + (high - low) / 2))
+    echo "Current interval: [$low, $high]"
+    echo "Testing midpoint: $k"
+    result=$(run_solver "$k" "$limit") || exit 1
+    read -r type value <<< "$result"
+    if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
+        echo "Unknown solver result: $result"
+        exit 1
+    fi
+    if [ "$type" = "o" ]; then
+        if [ "$value" -lt "$k" ]; then
+            echo "o $value"
+            exit 0
+        fi
+        if [ "$value" -eq "$k" ]; then
+            best_o=$value
+            low=$((k + 1))
+        fi
+    elif [ "$type" = "b" ]; then
+        if [ "$value" -gt "$best_b" ]; then
+            best_b=$value
+        fi
+        if [ "$best_o" -gt "$best_b" ]; then
+            low=$((best_o + 1))
+        else
+            low=$((best_b + 1))
+        fi
+        high=$((k - 1))
+    fi
 done
-if [ $false_found = false ]; then
-	echo "Maximum number of buckets: $((k)) = Autarky size"
+
+# --------------------------------------------------
+# Phase 3: Linear Search
+# --------------------------------------------------
+
+echo
+echo "Starting linear search."
+# Wenn wir bereits ein o gefunden haben, dort weitersuchen.
+# Ansonsten beim letzten b + 1 beginnen.
+if [ "$best_o" -ge 0 ]; then
+    k=$((best_o + 1))
+else
+    k=$((best_b + 1))
 fi
-rm -f $tmpfile $output.wcnf
+while [ "$k" -le "$NUMBERVARS" ]; do
+    result=$(run_solverUWR "$k" 1000) || exit 1
+    read -r type value <<< "$result"
+    if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
+        echo "Unknown solver result: $result"
+        exit 1
+    fi
+    if [ "$type" = "o" ]; then
+        if [ "$value" -lt "$k" ]; then
+            echo "o $value"
+            exit 0
+        fi
+        if [ "$value" -eq "$k" ]; then
+            best_o=$value
+            k=$((k + 1))
+        fi
+    elif [ "$type" = "b" ]; then
+        if [ "$value" -gt "$best_b" ]; then
+            best_b=$value
+        fi
+        if [ "$best_o" -ge 0 ]; then
+            echo
+            echo "Best result: $best_o"
+            echo "WARNING: Result is NOT necessarily optimal (timeout)."
+        else
+            echo
+            echo "No o result found."
+            echo "Best known lower bound: $best_b"
+            echo "WARNING: No optimal result could be determined."
+        fi
+        exit 0
+    fi
+done
+
+# Maximale Anzahl an Buckets erreicht
+if [ "$best_o" -ge 0 ]; then
+    echo
+    echo "o $best_o autarky size"
+else
+    echo
+    echo "No o result found."
+    echo "Best known lower bound: $best_b"
+    echo "Optimality could not be determined."
+fi

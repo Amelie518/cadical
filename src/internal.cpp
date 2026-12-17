@@ -425,7 +425,6 @@ int Internal::cdcl_loop_with_inprocessing () {
       printf("\n");
     }
   }
-  STOP (search);
 
   return res;
 }

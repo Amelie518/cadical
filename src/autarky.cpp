@@ -670,11 +670,13 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
         if (proof)
             proof->weaken_minus(c);
           assert(clause_root != -1);
-            if (autarkyalgo ==1)
+          std::vector<int> witness = actual_autarky;
+          if (autarkyalgo ==1)
             witness = partitions[clause_root];
           else if (autarkyalgo == 2)
             witness = selected_partitions[clause_root];
-          stats.autarkies.saved += actual_autarky.size()- witness.size();
+          stats.autarkies_saved += actual_autarky.size()- witness.size();
+          external->create_cube_stack (std::move (witness));
           external->push_cube_clause(c);
         }
         LOG (c, "autarky removed satisfied clause");
@@ -743,8 +745,9 @@ void Internal::autarky_apply (const std::vector<signed char> &autarky_val,
             assert(order_to_witness_group.count(order));
             assert(!order_to_witness_group[order].empty());
             std::vector<int> witness = order_to_witness_group[order];
-            stats.autarkies.saved += actual_autarky.size() - witness.size();
-            external->push_external_clause_and_witness_on_extension_stack(c, std::move(witness));
+            stats.autarkies_saved += actual_autarky.size() - witness.size();
+            external->create_cube_stack (std::move (witness));
+            external->push_cube_clause(c);
           }
           mark_garbage(c);
           ++removed;

@@ -8,6 +8,7 @@
 #include <queue>
 #include <stack>
 #include <stdexcept>
+#include <unordered_map>
 
 struct InputData {
     std::vector<int> assignment;

@@ -12,6 +12,19 @@ tmpfile=$(mktemp)
 solverUWR=~/Bachelorprojekt/solvers/uwrmaxsat/build/release/bin/uwrmaxsat
 solver=~/Bachelorprojekt/solvers/Aperture/code/build/aperture_static
 trap 'rm -f "$tmpfile" "$output.wcnf"' EXIT
+read_solver_result() {
+    local k=$1
+    local result
+
+    result=$(./readWcnf "$k" "$tmpfile")
+
+    if [ "$result" = "no value found" ]; then
+        echo "No objective value found (timeout). Setze b 0." >&2
+        echo "b 0"
+    else
+        echo "$result"
+    fi
+}
 # Fuehrt einen Solver-Aufruf aus und gibt das Ergebnis
 # von readWcnf zurueck: "o zahl" oder "b zahl".
 run_solver() {
@@ -26,7 +39,7 @@ run_solver() {
     # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
     timeout --signal=TERM --kill-after=5s "${limit}s" \
         "$solver" "$output.wcnf" > "$tmpfile" || true
-    ./readWcnf $k "$tmpfile"
+    read_solver_result "$k"
 }
 run_solverUWR() {
     local k=$1
@@ -40,7 +53,7 @@ run_solverUWR() {
     # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
     timeout --signal=TERM --kill-after=5s "${limit}s" \
         "$solverUWR" "$output.wcnf" > "$tmpfile" || true
-    ./readWcnf $k "$tmpfile"
+    read_solver_result "$k"
 }
 # saves best result
 best_o=-1

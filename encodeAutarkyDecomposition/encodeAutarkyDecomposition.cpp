@@ -8,12 +8,19 @@
 #include <fstream>
 #include <unordered_map>
 
-std::vector<std::vector<int>> encode_hard_clauses (std::vector<std::vector<int>> &clauses,
-    std::vector<int> &autarky, int num_buckets) {
+void write_hard_clause(std::ofstream &out, const std::vector<int> &clause) {
+    out << "h";
+    for (int lit: clause) {
+        out << " " << lit;
+    }
+    out << " 0\n";
+}
+
+void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
+    const std::vector<int> &autarky, int num_buckets, std:: ofstream &out, int & num_var) {
 	std::vector<std::vector<int>> encoded_clauses;
     //literal to bucket sat variables
     std::vector<std::vector<int>> x(autarky.size(), std::vector<int>(num_buckets));
-    int num_var = 1;
     for(size_t i =0;  i< autarky.size(); i++) {
         for (int j = 0; j< num_buckets; j++) {
             x[i][j] = num_var++;
@@ -30,21 +37,33 @@ std::vector<std::vector<int>> encode_hard_clauses (std::vector<std::vector<int>>
         for (int j = 0; j < num_buckets; j++) {
             clause.push_back(x[i][j]);
         }
-        encoded_clauses.push_back(clause);
+        write_hard_clause(out, clause);
     }
-    // lit in only one (at most one) bucket
+    // lit in only one (at most one) bucket, sequential order
     for (size_t i = 0; i < autarky.size(); i++) {
-        for (int j = 0; j < num_buckets; j++) {
-            for (int m = j + 1; m< num_buckets; m++) {
-                encoded_clauses.push_back({-x[i][j], -x[i][m]});
+        // s[j]: at least one of x[i][0] .. x[i][j] is true
+        if (num_buckets > 1) {
+            std::vector<int> s(num_buckets -1);
+            for (int j = 0; j < num_buckets -1 ; j++) {
+                s[j] = num_var++;
+            } 
+            write_hard_clause(out, {-x[i][0], s[0]});
+            for (int j = 1; j < num_buckets - 1; j++) {
+                // x[i][j] -> s[j]
+                write_hard_clause(out, {-x[i][j], s[j]});
+                // s[j-1] -> s[j]
+                write_hard_clause(out, {-s[j - 1], s[j]});
+                // x[i][j] and s[j-1] cannot both be true
+                write_hard_clause(out, {-x[i][j], -s[j - 1]});
             }
-        } 
+            write_hard_clause(out, {-x[i][num_buckets - 1], -s[num_buckets - 2]});
+        }
     }
     
     for (int j =0; j < num_buckets; j++) {
         // x[i][j] -> b[j]
         for (size_t i = 0; i < autarky.size(); i++) {
-            encoded_clauses.push_back({-x[i][j], b[j]});
+            write_hard_clause(out, {-x[i][j], b[j]});
         }
     }
     // b[j] -> at least one x[i][j]
@@ -54,11 +73,11 @@ std::vector<std::vector<int>> encode_hard_clauses (std::vector<std::vector<int>>
         for (size_t i = 0; i < autarky.size(); i++) {
             clause.push_back(x[i][j]);
         }
-        encoded_clauses.push_back(clause);
+        write_hard_clause(out, clause);
     }
     // nonempty buckets at beginning
     for (int j = 0; j < num_buckets -1; j++) {
-        encoded_clauses.push_back({-b[j+1], b[j]});
+        write_hard_clause(out, {-b[j+1], b[j]});
     }
 
     // map autarky lits to indices
@@ -68,7 +87,7 @@ std::vector<std::vector<int>> encode_hard_clauses (std::vector<std::vector<int>>
     }
 
     //every prefix must be an autarky
-    for (auto c: clauses) {
+    for (const auto &c: clauses) {
         std::vector<int> satisfied;
         std::vector<int> falsified;
         //find autarky literals tha satisfy or falsify the clause
@@ -91,28 +110,9 @@ std::vector<std::vector<int>> encode_hard_clauses (std::vector<std::vector<int>>
                         clause.push_back(x[s][m]);
                     }
                 }
-            encoded_clauses.push_back(clause);
+            write_hard_clause(out, clause);
             }
         }
-    }
-    return encoded_clauses;
-}
-
-void write_cnf (const std::vector<std::vector<int>> &hard_clauses, const std::vector<std::vector<int>> &soft_clauses, const std::string &filename) {
-    std::ofstream out(filename);
-    //hard clauses
-    for (auto c: hard_clauses) {
-        out << "h";
-        for (auto l: c)
-            out << " " << l;
-        out << " 0\n";
-    }
-    //soft cclauses
-    for (auto c: soft_clauses) {
-        out << "1";
-        for (auto l: c)
-            out << " " << l;
-        out << " 0\n";
     }
 }
 
@@ -273,13 +273,12 @@ InputData read_input(const std::string& filename) {
     return data;
 }
 
-std::vector<std::vector<int>> encode_soft_clauses (std::vector<int> &autarky, int num_buckets) {
+void encode_soft_clauses (const std::vector<int> &autarky, int num_buckets, std::ofstream &out) {
     std::vector<std::vector<int>> soft_clauses;
     int first_bucket_var = autarky.size() * num_buckets + 1;
     for (int j = 0; j < num_buckets; j++){
-        soft_clauses.push_back({first_bucket_var +j});
+        out << "1 " << first_bucket_var +j << " 0\n";
     }
-    return soft_clauses;
 }
 
 int main(int argc, char* argv[]) {
@@ -290,10 +289,18 @@ int main(int argc, char* argv[]) {
     InputData input = read_input(argv[1]); 
     std::string filename = argv[2];
     int num_buckets = std::stoi(argv[3]);
-
-    auto hard_clauses = encode_hard_clauses(input.clauses, input.cadical_autarkie, num_buckets);
-    auto soft_clauses = encode_soft_clauses(input.cadical_autarkie, num_buckets);
-
-    write_cnf(hard_clauses, soft_clauses, filename + ".wcnf");
+    int num_var = 1;
+    std::ofstream out(filename + ".wcnf");
+    if (!out) {
+        std::cerr << "Fehler beim Öffnen der Ausgabedatei\n";
+        return 1;
+    }
+    encode_hard_clauses(input.clauses, input.cadical_autarkie, num_buckets, out, num_var);
+    encode_soft_clauses(input.cadical_autarkie, num_buckets, out);
+    out.close();
+    if (!out) {
+        std::cerr << "Fehler beim Öffnen der Ausgabedatei\n";
+        return 1;
+    }
     return 0;
 }

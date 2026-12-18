@@ -59,33 +59,14 @@ run_solverUWR() {
 best_o=-1
 best_b=-1
 # --------------------------------------------------
-# Phase 1: Start bei Autarky Size
-# --------------------------------------------------
-echo "Autarky size: $NUMBERVARS"
-result=$(run_solver "$NUMBERVARS" 500) || exit 1
-read -r type value <<< "$result"
-if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
-    echo "Unknown solver result: $result"
-    exit 1
-fi
-if [ "$type" = "o" ]; then
-    best_o=$value
-    if [ "$value" -lt "$NUMBERVARS" ] || [ "$value" -eq "$NUMBERVARS" ]; then
-        echo "o $best_o"
-        exit 0
-    fi
-fi
-if [ "$type" = "b" ]; then
-    best_b=$value
-    echo "Initial lower bound: $best_b"
-fi
-# --------------------------------------------------
 # Phase 2: Binary Search
 # --------------------------------------------------
-
+echo "Autarky size: $NUMBERVARS"
 echo
 echo "Starting binary search (maximum 5000s)"
 search_start=$(date +%s)
+low=1
+high=$NUMBERVARS
 if [ "$best_o" -ge 0 ]; then
     low=$((best_o + 1))
 else

@@ -19,7 +19,7 @@ read_solver_result() {
     result=$(./readWcnf "$k" "$tmpfile")
 
     if [ "$result" = "no value found" ]; then
-        echo "No objective value found (timeout). Setze b 0." >&2
+        echo "No optimal value found (timeout). Setze b 0." >&2
         echo "b 0"
     else
         echo "$result"
@@ -148,11 +148,10 @@ while [ "$k" -le "$NUMBERVARS" ]; do
         echo
         echo "Encoding failed for k=$k. Stopping linear search."
         if [ "$best_o" -ge 0 ]; then
-            echo "Best result: o $best_o"
+            echo "b $best_o Best o Result"
             echo "WARNING: Result is NOT necessarily optimal because encoding failed."
         else
-            echo "No optimal result found."
-            echo "Best known lower bound: b $best_b"
+            echo "b $best_b Best known lower bound"
             echo "WARNING: No optimal result could be determined because encoding failed."
         fi
         exit 0
@@ -177,12 +176,11 @@ while [ "$k" -le "$NUMBERVARS" ]; do
         fi
         if [ "$best_o" -ge 0 ]; then
             echo
-            echo "Best result: $best_o"
+            echo "b $best_o best o result"
             echo "WARNING: Result is NOT necessarily optimal (timeout)."
         else
             echo
-            echo "No o result found."
-            echo "Best known lower bound: $best_b"
+            echo "b $best_b Best known lower bound"
             echo "WARNING: No optimal result could be determined."
         fi
         exit 0
@@ -195,7 +193,6 @@ if [ "$best_o" -ge 0 ]; then
     echo "o $best_o autarky size"
 else
     echo
-    echo "No o result found."
-    echo "Best known lower bound: $best_b"
+    echo "b $best_b Best known lower bound"
     echo "Optimality could not be determined."
 fi

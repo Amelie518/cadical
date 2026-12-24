@@ -15,7 +15,7 @@ void write_hard_clause(std::ofstream &out, const std::vector<int> &clause, long 
         auto size = out.tellp();
 
         if (size >= MAX_FILE_SIZE) {
-            throw std::runtime_error("Maximum file size reached!");
+            throw std::runtime_error("Maximum file size reached");
         }
     }
     out << "h";

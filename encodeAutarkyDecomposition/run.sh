@@ -34,8 +34,8 @@ run_solver() {
     echo "Testing k=$k (timeout: ${limit}s)" >&2
 
     if ! ./encodeAutarkyDecomposition "$input" "$output" "$k"; then
-        echo "ERROR: Encoding failed for k=$k. Stopping script." >&2
-        return 1
+        echo "encoding_failed"
+        return 0
     fi
     # Timeout des einzelnen Solver-Aufrufs.
     # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
@@ -50,8 +50,8 @@ run_solverUWR() {
     echo "Testing k=$k (timeout: ${limit}s)" >&2
 
     if ! ./encodeAutarkyDecomposition "$input" "$output" "$k"; then
-        echo "ERROR: Encoding failed for k=$k. Stopping script." >&2
-        return 1
+        echo "encoding_failed"
+        return 0
     fi
 
     # Timeout des einzelnen Solver-Aufrufs.
@@ -96,6 +96,12 @@ while [ "$low" -le "$high" ]; do
     echo "Current interval: [$low, $high]"
     echo "Testing midpoint: $k"
     result=$(run_solver "$k" "$limit") || exit 1
+    if [ "$result" = "encoding_failed" ]; then
+        echo "Encoding failed for k=$k."
+        echo "Setting upper bound to k-1."
+        high=$((k - 1))
+        continue
+    fi
     read -r type value <<< "$result"
     if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
         echo "Unknown solver result: $result"
@@ -138,6 +144,19 @@ else
 fi
 while [ "$k" -le "$NUMBERVARS" ]; do
     result=$(run_solverUWR "$k" 1000) || exit 1
+    if [ "$result" = "ENCODING_FAILED" ]; then
+        echo
+        echo "Encoding failed for k=$k. Stopping linear search."
+        if [ "$best_o" -ge 0 ]; then
+            echo "Best result: o $best_o"
+            echo "WARNING: Result is NOT necessarily optimal because encoding failed."
+        else
+            echo "No optimal result found."
+            echo "Best known lower bound: b $best_b"
+            echo "WARNING: No optimal result could be determined because encoding failed."
+        fi
+        exit 0
+    fi
     read -r type value <<< "$result"
     if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$type" != "o" && "$type" != "b" ]]; then
         echo "Unknown solver result: $result"

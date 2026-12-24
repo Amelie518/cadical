@@ -144,7 +144,7 @@ else
 fi
 while [ "$k" -le "$NUMBERVARS" ]; do
     result=$(run_solverUWR "$k" 1000) || exit 1
-    if [ "$result" = "ENCODING_FAILED" ]; then
+    if [ "$result" = "encoding_failed" ]; then
         echo
         echo "Encoding failed for k=$k. Stopping linear search."
         if [ "$best_o" -ge 0 ]; then

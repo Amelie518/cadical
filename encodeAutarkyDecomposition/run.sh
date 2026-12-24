@@ -33,8 +33,10 @@ run_solver() {
 
     echo "Testing k=$k (timeout: ${limit}s)" >&2
 
-    ./encodeAutarkyDecomposition "$input" "$output" "$k" || return 1
-
+    if ! ./encodeAutarkyDecomposition "$input" "$output" "$k"; then
+        echo "ERROR: Encoding failed for k=$k. Stopping script." >&2
+        return 1
+    fi
     # Timeout des einzelnen Solver-Aufrufs.
     # Auch bei Timeout lesen wir das bisherige Ergebnis aus.
     timeout --signal=TERM --kill-after=5s "${limit}s" \
@@ -47,7 +49,10 @@ run_solverUWR() {
 
     echo "Testing k=$k (timeout: ${limit}s)" >&2
 
-    ./encodeAutarkyDecomposition "$input" "$output" "$k" || return 1
+    if ! ./encodeAutarkyDecomposition "$input" "$output" "$k"; then
+        echo "ERROR: Encoding failed for k=$k. Stopping script." >&2
+        return 1
+    fi
 
     # Timeout des einzelnen Solver-Aufrufs.
     # Auch bei Timeout lesen wir das bisherige Ergebnis aus.

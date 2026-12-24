@@ -7,17 +7,27 @@
 #include <iostream>
 #include <fstream>
 #include <unordered_map>
+const long long MAX_FILE_SIZE = 4LL * 1024 * 1024 * 1024; //stops at around 5gb
 
-void write_hard_clause(std::ofstream &out, const std::vector<int> &clause) {
+void write_hard_clause(std::ofstream &out, const std::vector<int> &clause, long long & written_clauses) {
+    if (written_clauses % 100000 == 0) {
+        out.flush();
+        auto size = out.tellp();
+
+        if (size >= MAX_FILE_SIZE) {
+            throw std::runtime_error("Maximum file size reached!");
+        }
+    }
     out << "h";
     for (int lit: clause) {
         out << " " << lit;
     }
     out << " 0\n";
+    written_clauses++;
 }
 
 void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
-    const std::vector<int> &autarky, int num_buckets, std:: ofstream &out, int & num_var) {
+    const std::vector<int> &autarky, int num_buckets, std:: ofstream &out, int & num_var, long long &written_clauses) {
 	std::vector<std::vector<int>> encoded_clauses;
     //literal to bucket sat variables
     std::vector<std::vector<int>> x(autarky.size(), std::vector<int>(num_buckets));
@@ -37,7 +47,7 @@ void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
         for (int j = 0; j < num_buckets; j++) {
             clause.push_back(x[i][j]);
         }
-        write_hard_clause(out, clause);
+        write_hard_clause(out, clause, written_clauses);
     }
     // lit in only one (at most one) bucket, sequential order
     for (size_t i = 0; i < autarky.size(); i++) {
@@ -47,23 +57,23 @@ void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
             for (int j = 0; j < num_buckets -1 ; j++) {
                 s[j] = num_var++;
             } 
-            write_hard_clause(out, {-x[i][0], s[0]});
+            write_hard_clause(out, {-x[i][0], s[0]}, written_clauses);
             for (int j = 1; j < num_buckets - 1; j++) {
                 // x[i][j] -> s[j]
-                write_hard_clause(out, {-x[i][j], s[j]});
+                write_hard_clause(out, {-x[i][j], s[j]}, written_clauses);
                 // s[j-1] -> s[j]
-                write_hard_clause(out, {-s[j - 1], s[j]});
+                write_hard_clause(out, {-s[j - 1], s[j]}, written_clauses);
                 // x[i][j] and s[j-1] cannot both be true
-                write_hard_clause(out, {-x[i][j], -s[j - 1]});
+                write_hard_clause(out, {-x[i][j], -s[j - 1]}, written_clauses);
             }
-            write_hard_clause(out, {-x[i][num_buckets - 1], -s[num_buckets - 2]});
+            write_hard_clause(out, {-x[i][num_buckets - 1], -s[num_buckets - 2]}, written_clauses);
         }
     }
     
     for (int j =0; j < num_buckets; j++) {
         // x[i][j] -> b[j]
         for (size_t i = 0; i < autarky.size(); i++) {
-            write_hard_clause(out, {-x[i][j], b[j]});
+            write_hard_clause(out, {-x[i][j], b[j]},written_clauses);
         }
     }
     // b[j] -> at least one x[i][j]
@@ -73,11 +83,11 @@ void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
         for (size_t i = 0; i < autarky.size(); i++) {
             clause.push_back(x[i][j]);
         }
-        write_hard_clause(out, clause);
+        write_hard_clause(out, clause, written_clauses);
     }
     // nonempty buckets at beginning
     for (int j = 0; j < num_buckets -1; j++) {
-        write_hard_clause(out, {-b[j+1], b[j]});
+        write_hard_clause(out, {-b[j+1], b[j]}, written_clauses);
     }
 
     // map autarky lits to indices
@@ -110,7 +120,7 @@ void encode_hard_clauses (const std::vector<std::vector<int>> &clauses,
                         clause.push_back(x[s][m]);
                     }
                 }
-            write_hard_clause(out, clause);
+            write_hard_clause(out, clause, written_clauses);
             }
         }
     }
@@ -273,11 +283,19 @@ InputData read_input(const std::string& filename) {
     return data;
 }
 
-void encode_soft_clauses (const std::vector<int> &autarky, int num_buckets, std::ofstream &out) {
+void encode_soft_clauses (const std::vector<int> &autarky, int num_buckets, std::ofstream &out, long long &written_clauses) {
     std::vector<std::vector<int>> soft_clauses;
     int first_bucket_var = autarky.size() * num_buckets + 1;
     for (int j = 0; j < num_buckets; j++){
+        if (written_clauses % 100000 == 0) {
+            out.flush();
+            auto size = out.tellp();
+            if (size >= MAX_FILE_SIZE) {
+                throw std::runtime_error("Maximum file size reached!");
+            }
+        }
         out << "1 " << first_bucket_var +j << " 0\n";
+        written_clauses++;
     }
 }
 
@@ -290,14 +308,20 @@ int main(int argc, char* argv[]) {
     std::string filename = argv[2];
     int num_buckets = std::stoi(argv[3]);
     int num_var = 1;
+    long long written_clauses = 0;
     std::ofstream out(filename + ".wcnf");
     if (!out) {
         std::cerr << "Fehler beim Öffnen der Ausgabedatei\n";
         return 1;
     }
-    encode_hard_clauses(input.clauses, input.cadical_autarkie, num_buckets, out, num_var);
-    encode_soft_clauses(input.cadical_autarkie, num_buckets, out);
-    out.close();
+    try {
+        encode_hard_clauses(input.clauses, input.cadical_autarkie, num_buckets, out, num_var, written_clauses);
+        encode_soft_clauses(input.cadical_autarkie, num_buckets, out, written_clauses);
+    } catch (const std::runtime_error &e) {
+        std::cerr << e.what() << "\n";
+        out.close();
+        return 1;
+    }
     if (!out) {
         std::cerr << "Fehler beim Öffnen der Ausgabedatei\n";
         return 1;
